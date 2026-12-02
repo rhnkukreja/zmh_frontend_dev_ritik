@@ -29,6 +29,7 @@ import MeetingDateSelector from "@/pages/VdsProxyVoting/MeetingDateSelector";
 import NPXPage from "@/pages/NPX";
 import NPXAnalyticsPage from "@/pages/NPXAnalytics";
 import DashboardBoardIntel from "@/pages/BoardIntelligence/DashboardBoardIntel";
+import BoardNotesButton from "@/pages/BoardIntelligence/BoardNotesButton";
 import { setIsCompanySelected } from "@/stores/authenticationSlice";
 import { selectDashboardNav, setActiveSection } from "@/stores/dashboardNavSlice";
 import BoardDirectorMembers from "@/components/BoardDirectorMembers";
@@ -97,7 +98,9 @@ function Main() {
       dispatch(setActiveSection(ssReturnTab as any));
     } else if (location.state?.activeTab) {
       dispatch(setActiveSection(location.state.activeTab));
-      navigate(location.pathname, { replace: true, state: {} });
+      // keep ?ticker=: a link that opens a tab for a company (the Board Filing Tracker's company names) lost it here
+      // and the page showed the previously selected company
+      navigate(location.pathname + location.search, { replace: true, state: {} });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -688,6 +691,10 @@ function Main() {
                 years={dashboardDataList.total_year.map(String)}
                 label="Meeting Year"
               />
+            )}
+            {/* the company's review notes: Admins and Analysts only, shown only when there are some */}
+            {activeTab === 'board-intel' && (
+              <BoardNotesButton ticker={companyGlobalSearchTicker} name={companyGlobalSearchName} />
             )}
           </div>
         </div>

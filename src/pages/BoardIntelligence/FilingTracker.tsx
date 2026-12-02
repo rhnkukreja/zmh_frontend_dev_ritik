@@ -1,4 +1,4 @@
-// ─── Board Filing Tracker (/board-filing-tracker, Admins only) ──────────────────────────────
+// ─── Board Filing Tracker (/board-filing-tracker, Admins and Analysts) ──────────────────────────────
 //
 // Every 8-K Item 5.02 / 5.07 and proxy statement the filing tracker has recorded for the companies with
 // Board Intelligence, and whether each board was updated from it. A page of its own, outside the
@@ -6,15 +6,20 @@
 // narrow the table.
 
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
-  AlertTriangle, CheckCircle2, Clock, ExternalLink, FileText, Inbox, MinusCircle, RefreshCw, Search, XCircle,
+  AlertTriangle, CheckCircle2, Clock, ExternalLink, FileText, Inbox, MinusCircle, RefreshCw, Search, StickyNote, XCircle,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { axiosInstance } from "@/services";
 import { useAppSelector } from "@/stores/hooks";
 import { RootState } from "@/stores/store";
+import { AddNoteForm, BoardNote, NotesList, deleteNote } from "./notes";
+import { BoardIntelPanel } from "./index";
 
 type FilingRow = {
+  cik?: string;
+  accession?: string;
   company: string;
   ticker: string;
   kind: string;
@@ -26,7 +31,163 @@ type FilingRow = {
   detail: string;
 };
 
-type TrackerState = { checked_at: string | null; rows: FilingRow[] };
+/** A board waiting for its shareholder vote: the new proxy's board, shown to clients only after the vote. */
+type PendingRow = {
+  cik: string; company: string; ticker: string; proxy_date: string | null; meeting_date: string | null;
+  created_at: string | null;
+  summary: { joining: string[]; leaving: string[]; board_now: number; board_after: number;
+             roles: Record<string, { now: string | null; after: string | null }> } | null;
+};
+
+const ROLE_NAMES: Record<string, string> = { chair_of_board: "Chair", ceo: "CEO", lead_independent_director: "Lead Independent Director" };
+
+/** The standalone Board Intelligence page for one company, by its SEC number; `preview`: the board after the vote. */
+const boardLink = (r: PendingRow, preview = false) =>
+  `/board-intelligence?cik=${encodeURIComponent(r.cik)}&ticker=${encodeURIComponent(r.ticker || "")}` +
+  `&name=${encodeURIComponent(r.company || "")}${preview ? "&preview=pending" : ""}`;
+
+/** A window over the tracker with one company's board: after the vote (preview) or the current one. Esc closes it. */
+function PreviewWindow({ row, onClose }: { row: PendingRow; onClose: () => void }) {
+  const [after, setAfter] = useState(true);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 md:p-8" onMouseDown={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={`${row.company}: board preview`}
+           className="flex max-h-[92vh] w-full max-w-[1300px] flex-col overflow-hidden rounded-xl bg-white shadow-2xl"
+           onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex flex-wrap items-center gap-3 border-b border-gray-200 px-5 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="truncate font-semibold text-gray-900">{row.company} {row.ticker && <span className="font-mono text-[12px] text-gray-500">{row.ticker}</span>}</div>
+            <div className="text-[12px] text-gray-500">Meeting {day(row.meeting_date) || "date not found"} · proxy of {day(row.proxy_date)}</div>
+          </div>
+          <div className="flex rounded-lg border border-gray-200 p-0.5 text-[12.5px]">
+            {([[true, "After the vote"], [false, "Current board"]] as const).map(([v, label]) => (
+              <button key={label} type="button" onClick={() => setAfter(v)} aria-pressed={after === v}
+                      className={`rounded-md px-3 py-1 font-medium ${after === v ? "bg-[#931638] text-white" : "text-gray-600 hover:bg-gray-100"}`}>{label}</button>
+            ))}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800">
+            <XCircle size={18} />
+          </button>
+        </div>
+        <div className="overflow-auto p-5">
+          <BoardIntelPanel key={String(after)} company={{ cik: row.cik, ticker: row.ticker, name: row.company }} autoStart={false}
+                           pendingPreview={after} onExitPreview={() => setAfter(false)} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** "Pending boards": each board waiting for its shareholder vote, what the vote would change, and a preview window. */
+function PendingTable({ rows, loading }: { rows: PendingRow[]; loading: boolean }) {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState<PendingRow | null>(null);
+  return (
+    <div className="mt-4 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+      <p className="border-b border-gray-100 px-4 py-2.5 text-[12.5px] text-gray-500">
+        A new proxy only announces the candidates. Its board waits here until the meeting's vote results (8-K Item 5.07)
+        are filed, then replaces the current board automatically. Clients see the current board until then.
+      </p>
+      <div className="max-h-[calc(100vh-370px)] overflow-auto">
+        <table className="w-full text-sm">
+          <thead className="sticky top-0 z-10 bg-gray-50 text-left text-[12px] uppercase tracking-wide text-gray-500">
+            <tr>
+              {["Company", "Proxy filed", "Meeting", "What the vote would change", ""].map((h, i) => (
+                <th key={i} className="whitespace-nowrap border-b border-gray-200 px-4 py-3 font-semibold">{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {rows.map((r) => {
+              const s = r.summary;
+              return (
+                <tr key={r.cik} className="align-top transition hover:bg-gray-50/80">
+                  <td className="px-4 py-3">
+                    <button type="button" onClick={() => navigate(boardLink(r))} title={`Open ${r.company}'s Board Intelligence`}
+                            className="text-left font-semibold text-gray-900 hover:text-[#931638] hover:underline">{r.company}</button>
+                    {r.ticker && <span className="mt-1 inline-block rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-gray-700">{r.ticker}</span>}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-gray-700">{day(r.proxy_date)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-gray-700">{day(r.meeting_date) || <span className="text-gray-400">not found in the proxy</span>}</td>
+                  <td className="min-w-[320px] px-4 py-3 text-gray-700">
+                    {s ? (
+                      <ul className="space-y-0.5 text-[13px]">
+                        <li>Board {s.board_now} → {s.board_after}</li>
+                        {!!s.joining.length && <li><span className="font-medium text-green-700">Joining:</span> {s.joining.join(", ")}</li>}
+                        {!!s.leaving.length && <li><span className="font-medium text-red-700">Leaving:</span> {s.leaving.join(", ")}</li>}
+                        {Object.entries(s.roles || {}).map(([k, v]) => (
+                          <li key={k}><span className="font-medium">{ROLE_NAMES[k] || k}:</span> {v.now || "none"} → {v.after || "none"}</li>
+                        ))}
+                        {!s.joining.length && !s.leaving.length && !Object.keys(s.roles || {}).length && <li className="text-gray-500">Same directors and titles</li>}
+                      </ul>
+                    ) : <span className="text-gray-400">—</span>}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {r.cik && (
+                      <button type="button" onClick={() => setOpen(r)}
+                              className="whitespace-nowrap rounded-md border border-gray-200 px-2 py-1 text-[12.5px] font-medium text-[#931638] hover:border-[#931638]/40 hover:bg-[#931638]/5">
+                        Preview board
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {!rows.length && (
+              <tr><td colSpan={5} className="px-4 py-14 text-center text-gray-500">{loading ? "Loading…" : "No board is waiting for a shareholder vote."}</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {open && <PreviewWindow row={open} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+type TrackerState = {
+  checked_at: string | null; rows: FilingRow[];
+  pending?: PendingRow[]; pending_error?: string;
+  /** every company's notes still in force (notes.tsx) */
+  notes?: BoardNote[]; notes_error?: string;
+};
+
+const CLAMP_CHARS = 220;   // longer than this: four lines shown, the rest behind "See more"
+
+/** Long text shown as its first four lines with a "See more" / "See less" link, so the table stays readable. */
+function ClampText({ text, className }: { text: string; className?: string }) {
+  const [open, setOpen] = useState(false);
+  const long = (text || "").length > CLAMP_CHARS;
+  return (
+    <div className={className}>
+      <div style={long && !open ? { display: "-webkit-box", WebkitLineClamp: 4, WebkitBoxOrient: "vertical", overflow: "hidden" } : undefined}>
+        {text}
+      </div>
+      {long && (
+        <button type="button" onClick={() => setOpen(!open)} className="mt-0.5 text-[12px] font-medium text-[#931638] hover:underline">
+          {open ? "See less" : "See more"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The company's name, opening its Board Intelligence page (the dashboard selects the company from ?ticker=). */
+function CompanyLink({ company, ticker }: { company: string; ticker?: string | null }) {
+  const navigate = useNavigate();
+  if (!ticker) return <div className="font-semibold text-gray-900">{company}</div>;
+  return (
+    <button type="button" title={`Open ${company}'s Board Intelligence`}
+            onClick={() => navigate(`/?ticker=${encodeURIComponent(ticker)}`, { state: { activeTab: "board-intel" } })}
+            className="text-left font-semibold text-gray-900 hover:text-[#931638] hover:underline">
+      {company}
+    </button>
+  );
+}
 
 const BRAND = "#931638";
 
@@ -46,7 +207,10 @@ const FILING_TYPES = [
   { key: "502", label: "Item 5.02 · board & officers", test: (r: FilingRow) => r.kind.includes("5.02") },
   { key: "507", label: "Item 5.07 · vote results", test: (r: FilingRow) => r.kind.includes("5.07") },
   { key: "proxy", label: "Proxy statements", test: (r: FilingRow) => r.kind === "Proxy" },
+  // not a filing filter: the boards waiting for their shareholder vote (a table of its own)
+  { key: "pending", label: "Pending boards", test: () => false },
 ] as const;
+
 
 const day = (iso: string | null) => {
   if (!iso) return "";
@@ -67,7 +231,7 @@ const filingParts = (kind: string) => {
   return { form, items: rest.join(" ").split(",").map((s) => s.trim()).filter(Boolean) };
 };
 
-/** Admins only: the Django API checks the login's role, then passes the call to FastAPI. */
+/** Admins and Analysts: the Django API checks the login's role, then passes the call to FastAPI. */
 async function getFilings(): Promise<TrackerState> {
   return (await axiosInstance.get<TrackerState>("/api/board-intel/admin/filings")).data;
 }
@@ -102,12 +266,43 @@ export default function FilingTracker() {
   const { user } = useAppSelector((state: RootState) => state.authentiction);
   const userType = (user?.user_type || "").trim();
   const isAdmin = userType.toLowerCase() === "admin";
+  const isStaff = isAdmin || userType.toLowerCase() === "analyst";
   const [data, setData] = useState<TrackerState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [type, setType] = useState<(typeof FILING_TYPES)[number]["key"]>("all");
   const [query, setQuery] = useState("");
+  const onPending = type === "pending";
+  const pendingRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.pending || []).filter((r) => !q || (r.company || "").toLowerCase().includes(q) || (r.ticker || "").toLowerCase().includes(q));
+  }, [data, query]);
+  /** the row whose "Add a note" form is open */
+  const [noteFor, setNoteFor] = useState<string | null>(null);
+  const rowKey = (r: FilingRow) => `${r.url}-${r.kind}`;
+
+  /** Each note shown on the row of the filing it was written for; one whose filing has no row, on the company's
+   *  newest row. */
+  const notesByRow = useMemo(() => {
+    const out: Record<string, BoardNote[]> = {};
+    const all = data?.rows || [];
+    for (const n of data?.notes || []) {
+      const row = all.find((r) => r.cik === n.cik && n.filing && r.accession === n.filing) || all.find((r) => r.cik === n.cik);
+      if (row) (out[rowKey(row)] ||= []).push(n);
+    }
+    return out;
+  }, [data]);
+
+  const removeNote = async (n: BoardNote) => {
+    if (!window.confirm("Remove this note?")) return;
+    try {
+      await deleteNote(n.cik, n.id);
+      setData((d) => (d ? { ...d, notes: (d.notes || []).filter((x) => x.id !== n.id) } : d));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
   const load = () => {
     setLoading(true);
@@ -119,8 +314,8 @@ export default function FilingTracker() {
   };
 
   useEffect(() => {
-    if (isAdmin) load();
-  }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (isStaff) load();
+  }, [isStaff]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const counts = useMemo(() => {
     const out: Record<string, number> = {};
@@ -135,10 +330,11 @@ export default function FilingTracker() {
       && (!q || r.company.toLowerCase().includes(q) || r.ticker.toLowerCase().includes(q)));
   }, [data, status, type, query]);
 
-  if (!isAdmin) {
+
+  if (!isStaff) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-50 p-6 text-sm text-gray-600">
-        This page is for Admins only.
+        This page is for Admins and Analysts only.
       </div>
     );
   }
@@ -193,11 +389,17 @@ export default function FilingTracker() {
               </button>
             ))}
           </div>
-          <span className="ml-auto text-[13px] text-gray-500">{rows.length} of {data?.rows.length || 0} filings</span>
+          <span className="ml-auto text-[13px] text-gray-500">
+            {onPending ? `${pendingRows.length} board${pendingRows.length === 1 ? "" : "s"} waiting for a vote` : `${rows.length} of ${data?.rows.length || 0} filings`}
+          </span>
         </div>
 
         {error && <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+        {data?.notes_error && (
+          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{data.notes_error}</div>
+        )}
 
+        {onPending ? <PendingTable rows={pendingRows} loading={loading} /> : (
         <div className="mt-4 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
           <div className="max-h-[calc(100vh-330px)] overflow-auto">
             <table className="w-full text-sm">
@@ -212,11 +414,26 @@ export default function FilingTracker() {
                 {rows.map((r) => {
                   const { form, items } = filingParts(r.kind);
                   return (
-                    <tr key={`${r.url}-${r.kind}`} className="align-top transition hover:bg-gray-50/80">
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-gray-900">{r.company}</div>
+                    <tr key={rowKey(r)} className="align-top transition hover:bg-gray-50/80">
+                      <td className="min-w-[200px] px-4 py-3">
+                        <CompanyLink company={r.company} ticker={r.ticker} />
                         {r.ticker && (
                           <span className="mt-1 inline-block rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-gray-700">{r.ticker}</span>
+                        )}
+                        <NotesList notes={notesByRow[rowKey(r)] || []} onDelete={isStaff ? removeNote : undefined} />
+                        {isStaff && r.cik && noteFor !== rowKey(r) && (
+                          <button type="button" onClick={() => setNoteFor(rowKey(r))}
+                                  className="mt-1.5 flex items-center gap-1 text-[12px] font-medium text-[#931638] hover:underline">
+                            <StickyNote size={12} aria-hidden="true" /> Add a note
+                          </button>
+                        )}
+                        {isStaff && r.cik && noteFor === rowKey(r) && (
+                          <AddNoteForm cik={r.cik} company={r.company} ticker={r.ticker} filing={r.accession} filingUrl={r.url}
+                                       onCancel={() => setNoteFor(null)}
+                                       onSaved={(n) => {
+                                         setNoteFor(null);
+                                         setData((d) => (d ? { ...d, notes: [...(d.notes || []), n] } : d));
+                                       }} />
                         )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
@@ -226,11 +443,11 @@ export default function FilingTracker() {
                         ))}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-gray-700">{day(r.filed)}</td>
-                      <td className="min-w-[280px] px-4 py-3 text-gray-700">{r.says}</td>
+                      <td className="min-w-[280px] px-4 py-3 text-gray-700"><ClampText text={r.says} /></td>
                       <td className="min-w-[170px] px-4 py-3">
                         <StatusPill status={r.status} />
                         {(r.status === "Needs review" || r.status === "Failed") && r.detail && (
-                          <div className="mt-1.5 max-w-[320px] text-xs text-gray-600">{r.detail}</div>
+                          <ClampText text={r.detail} className="mt-1.5 max-w-[320px] text-xs text-gray-600" />
                         )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-gray-600">{dateTime(r.updated_at) || <span className="text-gray-300">—</span>}</td>
@@ -254,6 +471,7 @@ export default function FilingTracker() {
             </table>
           </div>
         </div>
+        )}
       </main>
     </div>
   );

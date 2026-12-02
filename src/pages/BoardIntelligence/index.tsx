@@ -1,5 +1,6 @@
 import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useSearchParams } from "react-router-dom";
 import DOMPurify from "dompurify";
 import {
   AlertTriangle, ChevronDown, ChevronRight, Download, ExternalLink, FileText, Info, Loader2, Network, RefreshCw, Search, Users, X,
@@ -168,6 +169,8 @@ type Director = {
   joined_after_proxy?: { form: string; filing_date: string; effective_date: string; url: string; website_url?: string } | null;
   /** in the proxy, but has left the board since, as the 8-K named here says */
   left_after_proxy?: { date: string; how?: string | null; form: string; filing_date: string; url: string; date_is_filing?: boolean } | null;
+  /** on the board until the shareholder meeting of a newer proxy that does not renominate them (pending.py) */
+  leaving_at_meeting?: { meeting_date?: string | null; proxy_date?: string | null; proxy_url?: string | null } | null;
 };
 
 type Matrix = {
@@ -401,6 +404,10 @@ type BoardResult = {
   refreshment?: Refreshment;
   /** the last Refresh: when, by whom, and what it changed -- absent until one is made */
   last_refresh?: { at: string; by?: string | null; duration_seconds?: number; changes: string[]; notes?: string[] };
+  /** only on the PENDING board (?pending=1): the board after the shareholder vote, waiting for it */
+  pending?: { proxy_date?: string | null; meeting_date?: string | null; created_at?: string | null;
+              summary?: { joining: string[]; leaving: string[]; board_now: number; board_after: number;
+                          roles: Record<string, { now: string | null; after: string | null }> } | null };
 };
 
 type RunStatus = {
@@ -1114,6 +1121,12 @@ function BoardAtAGlance({ directors, onOpen, result }: {
                   {!!(f.board_roles || []).length && <div className="text-xs text-gray-900">{(f.board_roles || []).join(", ")}</div>}
                   {d.left_after_proxy && (
                     <div className="text-xs text-gray-600">Left the board · {d.left_after_proxy.how || "Left"} {leftWhen(d.left_after_proxy)}</div>
+                  )}
+                  {d.leaving_at_meeting && !d.left_after_proxy && (
+                    <div className="text-xs text-amber-700">
+                      Leaving at the {d.leaving_at_meeting.meeting_date ? `${usDate(d.leaving_at_meeting.meeting_date)} ` : ""}shareholder meeting
+                      {d.leaving_at_meeting.proxy_date ? ` (not in the proxy of ${usDate(d.leaving_at_meeting.proxy_date)})` : ""}
+                    </div>
                   )}
                   {/* the boards the director sits on now, and who there they already know */}
                   <button type="button" onClick={() => openDirector(d.name)} aria-label={`${d.name}: board network`}
@@ -1994,8 +2007,12 @@ type MeetingView = "voting" | "proposals";
 /** Loads a company's saved result. A run (it costs money) starts only when the user presses
  *  Generate -- never by opening a company; autoStart stays for a caller that wants it.
  *  Used by the standalone page and by the dashboard's Board Intelligence tab. */
-export function BoardIntelPanel({ company, autoStart, companyId }: {
+export function BoardIntelPanel({ company, autoStart, companyId, pendingPreview, onExitPreview }: {
   company: CompanyHit; autoStart: boolean;
+  /** show the board after the shareholder vote (the tracker's preview window); else ?preview=pending decides */
+  pendingPreview?: boolean;
+  /** the preview banner's "current board" button, when the caller controls the preview */
+  onExitPreview?: () => void;
   /** the dashboard's own company id: adds the year-on-year vote support (absent on the standalone page) */
   companyId?: number | string;
 }) {
@@ -2012,6 +2029,10 @@ export function BoardIntelPanel({ company, autoStart, companyId }: {
   const { user } = useAppSelector((state: RootState) => state.authentiction);
   const role = (user?.user_type || "").trim().toLowerCase();
   const canRefresh = role === "admin" || role === "analyst";
+  // ?preview=pending (Admins and Analysts, from the Board Filing Tracker's "Pending boards"): the board as it will be
+  // after the shareholder vote, instead of the current one
+  const [searchParams, setSearchParams] = useSearchParams();
+  const previewPending = canRefresh && (pendingPreview ?? searchParams.get("preview") === "pending");
   // a Refresh waiting for review; the tab drawn from its proposed data; a decision being sent
   const [draft, setDraft] = useState<Draft | null>(null);
   const [preview, setPreview] = useState(false);
@@ -2111,6 +2132,18 @@ export function BoardIntelPanel({ company, autoStart, companyId }: {
     getRunStatus(company.cik).then((s) => {
       if (selection === selectionRef.current && s.state === "running") { setRun(s); poll(company.cik); }
     }).catch(() => undefined);
+    if (previewPending) {
+      setResult(null); setLoading(true);
+      getJson<BoardResult>(`${BASE}/results/${company.cik}?pending=1`)
+        .then((r) => { if (selection === selectionRef.current) setResult(r); })
+        .catch((e) => {
+          if (selection !== selectionRef.current) return;
+          setError((e as { status?: number }).status === 404
+            ? `No board of ${company.name} is waiting for a shareholder vote.` : (e as Error).message);
+        })
+        .finally(() => { if (selection === selectionRef.current) setLoading(false); });
+      return;
+    }
     const cached = cachedResult(company.cik);
     if (cached) { setResult(cached); setLoading(false); return; }
     setResult(null); setLoading(true);
@@ -2135,7 +2168,7 @@ export function BoardIntelPanel({ company, autoStart, companyId }: {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [company.cik]);
+  }, [company.cik, previewPending]);
 
   const running = run?.state === "running";
   // the open tab's sections waiting for review; while previewed, the tab is drawn from the refresh's result
@@ -2186,6 +2219,29 @@ export function BoardIntelPanel({ company, autoStart, companyId }: {
 
       {result && (
         <>
+          {result.pending && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-gray-800">
+              <div className="font-semibold">
+                Preview: the board after the shareholder meeting{result.pending.meeting_date ? ` on ${usDate(result.pending.meeting_date)}` : ""}
+              </div>
+              <div className="mt-0.5 text-xs text-gray-700">
+                From the proxy of {result.pending.proxy_date ? usDate(result.pending.proxy_date) : "—"}. Clients still see the current
+                board; this one replaces it automatically when the meeting's vote results (8-K Item 5.07) are filed.
+                {result.pending.summary && (
+                  <> {result.pending.summary.joining.length ? ` Joining: ${result.pending.summary.joining.join(", ")}.` : ""}
+                     {result.pending.summary.leaving.length ? ` Leaving: ${result.pending.summary.leaving.join(", ")}.` : ""}
+                     {` Board ${result.pending.summary.board_now} → ${result.pending.summary.board_after}.`}</>
+                )}
+              </div>
+              <button type="button" className="mt-1.5 text-xs font-medium text-[#931638] hover:underline"
+                      onClick={() => {
+                        if (onExitPreview) { onExitPreview(); return; }
+                        const p = new URLSearchParams(searchParams); p.delete("preview"); setSearchParams(p);
+                      }}>
+                Back to the current board
+              </button>
+            </div>
+          )}
           {/* No header block: the dashboard's top bar already names the company, and the proxy,
               EDGAR and board-page links live with the sections that use them. */}
           {/* no Refresh button: the filing tracker updates each board from its new SEC filings. A Refresh
@@ -2329,9 +2385,15 @@ export function BoardIntelPanel({ company, autoStart, companyId }: {
 // ─── Page ─────────────────────────────────────────────────────────────────────────────────
 
 export default function BoardIntelligencePage() {
-  const [query, setQuery] = useState("");
+  // ?cik=&ticker=&name= opens that company at once (the Board Filing Tracker's "Pending boards" links): by SEC's number,
+  // so it works for a company the dashboard's own list does not hold, or holds twice (FN, MTN)
+  const [params] = useSearchParams();
+  const linked = params.get("cik") && /^\d{1,10}$/.test(params.get("cik") || "")
+    ? { cik: params.get("cik") as string, ticker: params.get("ticker") || "", name: params.get("name") || params.get("ticker") || "" }
+    : null;
+  const [query, setQuery] = useState(linked?.name || "");
   const [hits, setHits] = useState<CompanyHit[]>([]);
-  const [company, setCompany] = useState<CompanyHit | null>(null);
+  const [company, setCompany] = useState<CompanyHit | null>(linked);
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
