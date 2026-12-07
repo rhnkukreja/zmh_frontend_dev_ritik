@@ -349,6 +349,8 @@ type Refreshment = {
   board_size_start_date?: string | null;
   board_size_now?: number | null;
   net_change?: number | null;
+  /** false when the annual slates do not elect the whole board (a staggered board) */
+  slates_whole_board?: boolean;
   joined: RefreshEvent[];
   departed: RefreshEvent[];
   timeline: {
@@ -1546,8 +1548,58 @@ function StatCard({ label, value, sub }: { label: string; value: React.ReactNode
   );
 }
 
-/** An ISO date as "April 30, 2024"; with no date, the note as the source gives it. */
-const fmtDate = (iso: string | null, note?: string | null) => (iso ? usDate(iso) : note || "—");
+/** An ISO date as "April 30, 2024"; with no date, the source's note as a sentence, its dates written
+ *  the same way: "Announced in the 8-K filed December 4, 2026". */
+const fmtDate = (iso: string | null, note?: string | null) => {
+  if (iso) return usDate(iso);
+  if (!note) return "—";
+  const text = note.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (d) => usDate(d));
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+/** "Joseph J. Grano, Jr." -> "joseph grano": a slate printed in different years compares by first and last name. */
+const slateKey = (name: string) => {
+  const words = name.toLowerCase().replace(/[^a-z\s-]/g, " ").split(/\s+/)
+    .filter((w) => w.length > 1 && !["jr", "sr", "ii", "iii", "iv", "dr", "mr", "ms", "mrs"].includes(w));
+  return words.length ? `${words[0]} ${words[words.length - 1]}` : name.toLowerCase();
+};
+
+/** How many classes a staggered board elects in turn (2, 3 or 4) -- the backend's refreshment.class_cycle:
+ *  consecutive slates share (almost) no one, and each shares most of its people with its own class's
+ *  previous election, that many meetings before. null when the slates show no such cycle. */
+function classCycle(slates: Set<string>[]): number | null {
+  const overlap = (a: Set<string>, b: Set<string>) =>
+    a.size && b.size ? [...a].filter((x) => b.has(x)).length / Math.min(a.size, b.size) : 0;
+  for (const k of [3, 2, 4]) {
+    if (slates.length <= k) continue;
+    const apart = slates.every((s, i) => i === 0 || overlap(slates[i - 1], s) <= 0.34);
+    const same = slates.every((s, i) => i < k || overlap(slates[i - k], s) >= 0.5);
+    if (apart && same) return k;
+  }
+  return null;
+}
+
+type SlateRow = { t: Refreshment["timeline"][number]; compared: boolean; newOn: string[]; left: string[] };
+
+/** Each annual meeting's slate against the one it can be compared with, newest first. A board elected
+ *  whole is compared with the meeting before. A staggered board elects one class a meeting, so its
+ *  slate is compared with the SAME class's previous election, `cycle` meetings before (Virtu 2026:
+ *  Aaron Simons new, Douglas Cifu gone, against the class elected in 2023); a director moved to
+ *  another class is neither. A meeting with no earlier election of its class in the period is not compared. */
+function slateRows(r: Refreshment): { rows: SlateRow[]; cycle: number | null } {
+  const oldestFirst = [...r.timeline].sort((a, b) => a.meeting_iso.localeCompare(b.meeting_iso));
+  const keys = oldestFirst.map((t) => new Set((t.elected || []).map(slateKey)));
+  const cycle = r.slates_whole_board === false ? classCycle(keys) : null;
+  const rows = oldestFirst.map((t, i): SlateRow => {
+    if (!cycle) return { t, compared: i > 0, newOn: t.new_on_slate || [], left: t.left_slate || [] };
+    if (i < cycle) return { t, compared: false, newOn: [], left: [] };
+    const before = oldestFirst[i - cycle];
+    const newOn = (t.elected || []).filter((n) => !keys.slice(0, i).some((s) => s.has(slateKey(n))));
+    const left = (before.elected || []).filter((n) => !keys.slice(i - cycle + 1).some((s) => s.has(slateKey(n))));
+    return { t, compared: true, newOn, left };
+  });
+  return { rows: rows.reverse(), cycle };
+}
 
 /** Newest first; a join or departure without its own date sorts by its source's filing date. */
 const byNewest = (a: RefreshEvent, b: RefreshEvent) =>
@@ -1562,9 +1614,7 @@ function RefreshmentSection({ r }: { r?: Refreshment }) {
   if (!r) return <p className="text-sm text-gray-700">Board refreshment: not read for this result yet.</p>;
   if (r.note && !r.timeline.length) return <p className="text-sm text-gray-700">{r.note}</p>;
   const net = r.net_change;
-  // each slate is compared with the meeting before; shown newest first
-  const oldestFirst = [...r.timeline].sort((a, b) => a.meeting_iso.localeCompare(b.meeting_iso));
-  const rows = oldestFirst.map((t, i) => ({ t, prev: i > 0 ? oldestFirst[i - 1] : null })).reverse();
+  const { rows, cycle } = slateRows(r);
   return (
     <div className="space-y-6">
       <p className="text-sm text-gray-700">
@@ -1583,22 +1633,29 @@ function RefreshmentSection({ r }: { r?: Refreshment }) {
 
       <div>
         <h3 className="text-sm font-semibold text-gray-800 mb-2">Annual Board Composition</h3>
+        {cycle && (
+          <p className="text-xs text-gray-600 mb-2">
+            Staggered board ({cycle} classes): each meeting elects one class, so its slate is compared with the same class's
+            previous election, {cycle} meetings earlier.
+          </p>
+        )}
         <div className="border border-gray-200 rounded-lg overflow-x-auto">
           <table className="text-sm w-full text-gray-900">
             <thead className="bg-gray-50 text-left text-xs font-semibold text-gray-700">
               <tr><th className="p-2">Annual Meeting</th><th className="p-2">Directors Elected</th><th className="p-2">New on the Slate</th><th className="p-2">No Longer on the Slate</th><th className="p-2">Source</th></tr>
             </thead>
             <tbody>
-              {rows.map(({ t, prev }) => (
+              {rows.map(({ t, compared, newOn, left }) => (
                 <tr key={t.url || t.meeting_iso} className="border-t border-gray-100 align-top">
                   <td className="p-2 whitespace-nowrap"
                       title={t.meeting_date_known === false ? "The 8-K prints no meeting date: the year is the 8-K's filing year" : undefined}>
                     {meetingLabel(t)}
                   </td>
                   <td className="p-2 font-semibold">{t.elected_count}</td>
-                  {/* the first meeting of the period has no meeting before it to compare with */}
-                  <td className="p-2">{!prev ? "" : t.new_on_slate.join("; ") || <span className="text-gray-400">—</span>}</td>
-                  <td className="p-2">{!prev ? "" : t.left_slate.join("; ") || <span className="text-gray-400">—</span>}</td>
+                  {/* a meeting with no earlier slate to compare with (the first of the period; on a staggered
+                      board, the first election of each class in the period) is left empty, not "no change" */}
+                  <td className="p-2">{!compared ? "" : newOn.join("; ") || <span className="text-gray-400">—</span>}</td>
+                  <td className="p-2">{!compared ? "" : left.join("; ") || <span className="text-gray-400">—</span>}</td>
                   <td className="p-2 whitespace-nowrap"><SourceLink href={t.url}>8-K Item 5.07, {usDate(t.filing_date)}</SourceLink></td>
                 </tr>
               ))}
