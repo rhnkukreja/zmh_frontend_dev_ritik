@@ -5,7 +5,7 @@
 // dashboard. Status tiles count the filings and filter by status; a search and a filing-type filter
 // narrow the table.
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle, CheckCircle2, Clock, ExternalLink, FileText, Inbox, MinusCircle, RefreshCw, Search, StickyNote, XCircle,
@@ -413,8 +413,10 @@ export default function FilingTracker() {
               <tbody className="divide-y divide-gray-100">
                 {rows.map((r) => {
                   const { form, items } = filingParts(r.kind);
+                  const noteOpen = isStaff && !!r.cik && noteFor === rowKey(r);
                   return (
-                    <tr key={rowKey(r)} className="align-top transition hover:bg-gray-50/80">
+                    <Fragment key={rowKey(r)}>
+                    <tr className={`align-top transition ${noteOpen ? "bg-[#931638]/[0.03]" : "hover:bg-gray-50/80"}`}>
                       <td className="min-w-[200px] px-4 py-3">
                         <CompanyLink company={r.company} ticker={r.ticker} />
                         {r.ticker && (
@@ -426,14 +428,6 @@ export default function FilingTracker() {
                                   className="mt-1.5 flex items-center gap-1 text-[12px] font-medium text-[#931638] hover:underline">
                             <StickyNote size={12} aria-hidden="true" /> Add a note
                           </button>
-                        )}
-                        {isStaff && r.cik && noteFor === rowKey(r) && (
-                          <AddNoteForm cik={r.cik} company={r.company} ticker={r.ticker} filing={r.accession} filingUrl={r.url}
-                                       onCancel={() => setNoteFor(null)}
-                                       onSaved={(n) => {
-                                         setNoteFor(null);
-                                         setData((d) => (d ? { ...d, notes: [...(d.notes || []), n] } : d));
-                                       }} />
                         )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
@@ -458,6 +452,21 @@ export default function FilingTracker() {
                         </a>
                       </td>
                     </tr>
+                    {/* the note form: its own row across every column, under the filing it is about -- not squeezed
+                        into the company cell, which left the rest of the row empty (Dec 2026) */}
+                    {noteOpen && (
+                      <tr className="bg-[#931638]/[0.03]">
+                        <td colSpan={7} className="px-4 pb-4 pt-0">
+                          <AddNoteForm cik={r.cik!} company={r.company} ticker={r.ticker} filing={r.accession} filingUrl={r.url}
+                                       onCancel={() => setNoteFor(null)}
+                                       onSaved={(n) => {
+                                         setNoteFor(null);
+                                         setData((d) => (d ? { ...d, notes: [...(d.notes || []), n] } : d));
+                                       }} />
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
                 {!rows.length && (

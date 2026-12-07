@@ -170,7 +170,11 @@ type Director = {
   /** in the proxy, but has left the board since, as the 8-K named here says */
   left_after_proxy?: { date: string; how?: string | null; form: string; filing_date: string; url: string; date_is_filing?: boolean } | null;
   /** on the board until the shareholder meeting of a newer proxy that does not renominate them (pending.py) */
-  leaving_at_meeting?: { meeting_date?: string | null; proxy_date?: string | null; proxy_url?: string | null } | null;
+  leaving_at_meeting?: {
+    meeting_date?: string | null; proxy_date?: string | null; proxy_url?: string | null;
+    /** set when a filing (8-K or proxy) says the director will not stand again: the departure it records */
+    announced?: { how?: string | null; label?: string | null; url?: string | null; filing_date?: string | null } | null;
+  } | null;
 };
 
 type Matrix = {
@@ -1124,8 +1128,21 @@ function BoardAtAGlance({ directors, onOpen, result }: {
                   )}
                   {d.leaving_at_meeting && !d.left_after_proxy && (
                     <div className="text-xs text-amber-700">
-                      Leaving at the {d.leaving_at_meeting.meeting_date ? `${usDate(d.leaving_at_meeting.meeting_date)} ` : ""}shareholder meeting
+                      {/* no date when the filing says "will not stand at the next meeting" and no proxy dates it yet:
+                          never a guessed date (Waheed, Dec 2026) */}
+                      {d.leaving_at_meeting.meeting_date
+                        ? `Leaving at the ${usDate(d.leaving_at_meeting.meeting_date)} shareholder meeting`
+                        : "Leaving at the next annual meeting (date not yet announced)"}
                       {d.leaving_at_meeting.proxy_date ? ` (not in the proxy of ${usDate(d.leaving_at_meeting.proxy_date)})` : ""}
+                      {!d.leaving_at_meeting.proxy_date && d.leaving_at_meeting.announced?.label && (
+                        <>
+                          {" · not standing for re-election, per "}
+                          {d.leaving_at_meeting.announced.url
+                            ? <a href={d.leaving_at_meeting.announced.url} target="_blank" rel="noopener noreferrer" className="underline">
+                                {d.leaving_at_meeting.announced.label}</a>
+                            : d.leaving_at_meeting.announced.label}
+                        </>
+                      )}
                     </div>
                   )}
                   {/* the boards the director sits on now, and who there they already know */}
