@@ -316,12 +316,17 @@ function Main() {
   // Initial bulk fetch on data load.
   useEffect(() => {
     const processBulkScrape = async () => {
-      const currentData = dashboardDataList?.all_year_data?.[0]?.holdings_data;
-      if (!currentData || currentData.length === 0) return;
+      // Every year's holders, not only the first year's: the Ownership tab has a year selector, and an
+      // investor listed only in another year never got its "i" data, so its "i" button never showed
+      // (Shams, 2026-12-12: Dekabank on BMY 2025, Natixis on BA 2024, Brown Advisory on BKR 2024).
+      const currentData = (dashboardDataList?.all_year_data || []).flatMap(
+        (yearData: any) => yearData?.holdings_data || []
+      );
+      if (currentData.length === 0) return;
 
       const uniqueMissingProfiles = Array.from(new Set(
         currentData
-          .filter((d: any) => !d.investor_profile_id && !processedInstitutions.current.has(d.institution_name))
+          .filter((d: any) => d?.institution_name && !d.investor_profile_id && !processedInstitutions.current.has(d.institution_name))
           .map((d: any) => d.institution_name)
       )) as string[];
 
