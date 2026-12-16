@@ -1,11 +1,14 @@
 // ─── Board connections: who on a board already knows whom (/api/board-intel/connections) ─────
 //
 // The "Board network" pill under a director opens a window: the director on the left, the boards
-// they sit on now to their right, and beside each board the people there they already know. Two
+// they sit on now to their right, and beside each board the people there they already know. Three
 // kinds of link, told apart by the line:
 //   - together now (solid): both sit on another board today (read from that board's own proxy);
-//   - past workplace (dashed): both worked at, or sat on the board of, the same company at some
-//     time (read from the career history in their proxy biographies -- years are rarely printed).
+//   - worked together (dashed): both were at the same company in years that overlap, as their
+//     biographies print them;
+//   - previously affiliated (dotted): both were at the same company, at different times or in
+//     years not printed (Cassidy, 2026-12: Home Depot's Sargent and Hewett were there years
+//     apart, and "worked together" read as the same time).
 // Each shared company has its own colour, the same in the picture and in the list beside it.
 // A board opens as a ring: everyone on it, and the companies two or more of them share. Opened
 // from a director, the ring highlights that director and the people they are linked to.
@@ -35,10 +38,11 @@ const OTHER = "#6b7280";
 
 /** The proxy statement a fact was read from. */
 type Source = { company: string | null; url: string | null; filed: string | null } | null;
-type Kind = "now" | "worked";
+type Kind = "now" | "worked" | "affiliated";
+const KINDS: Kind[] = ["now", "worked", "affiliated"];
 /** What two people share: a board both sit on now, or a company both were at (any years). Roles and
  *  sources are the first person's, then the second's. */
-export type Tie = { key: string; company: string; ticker: string | null; kind: Kind; roles?: string[]; sources?: Source[] };
+export type Tie = { key: string; company: string; ticker: string | null; kind: Kind; roles?: string[]; sources?: Source[]; periods?: (string | null)[] };
 /** `linkHidden`: they share a company with the director, but only of a kind of link switched off. */
 type Fellow = { key: string; name: string; position?: string | null; home: string | null; ties: Tie[]; linkHidden?: boolean };
 type CircleBoard = {
@@ -148,16 +152,22 @@ const KIND = {
   // "now" is ANOTHER board: everyone on a board already sits on it together (measured: Schumacher, on
   // CrowdStrike with Austin, read as not "together now" under the old label)
   now: { label: "Also on another board now", long: "Also sit on another board together now", dash: undefined as string | undefined },
-  worked: { label: "Worked together before", long: "Worked at the same company before (years not printed)", dash: "7 5" },
+  worked: { label: "Worked together", long: "At the same company in overlapping years (as their biographies print them)", dash: "7 5" as string | undefined },
+  affiliated: { label: "Previously affiliated with the same company", long: "At the same company, at different times or in years not printed", dash: "1.5 4" as string | undefined },
 } as const;
+/** The dash a link's own short sample line is drawn with. */
+const SAMPLE_DASH: Record<Kind, string | undefined> = { now: undefined, worked: "5 3", affiliated: "1.5 3" };
 
 /** "Carrier Global Corporation" -> "Carrier Global". Pure. */
 const bare = (s: string) => s.replace(/,?\s+(Inc\.?|Incorporated|Corporation|Corp\.?|Company|Co\.?|plc|Ltd\.?|LLP|L\.P\.|N\.V\.|S\.A\.)$/i, "")
   .replace(/,?\s+(Inc\.?|Corporation|Corp\.?|Company|Co\.?|Holdings)$/i, "").replace(/\s*&$/, "").trim() || s;
 /** The sentence for one link: "Both on Amgen's board now", "Both worked at PricewaterhouseCoopers". Pure. */
-const why = (t: Tie) => (t.kind === "now" ? `Both on ${bare(t.company)}'s board now` : `Both worked at ${bare(t.company)}`);
+const why = (t: Tie) => (t.kind === "now" ? `Both on ${bare(t.company)}'s board now`
+  : t.kind === "worked" ? `Both at ${bare(t.company)} in the same years${t.periods?.every(Boolean) ? ` (${t.periods.join(" / ")})` : ""}`
+  : `Both affiliated with ${bare(t.company)}, not shown to be at the same time`);
 /** The same, short enough to sit under a name on the map. Pure. */
-const how = (t: Tie) => (t.kind === "now" ? `Now: ${bare(t.company)} board` : `Past: ${bare(t.company)}`);
+const how = (t: Tie) => (t.kind === "now" ? `Now: ${bare(t.company)} board`
+  : t.kind === "worked" ? `Together: ${bare(t.company)}` : `Same company: ${bare(t.company)}`);
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** "Charles M. Holley, Jr." -> "Holley". Pure. */
 const surname = (name: string) => {
@@ -373,7 +383,7 @@ function Tag({ kind, children }: { kind: "grey" | "brand"; children: React.React
 function LineSample({ color, kind, width = 22 }: { color: string; kind: Kind; width?: number }) {
   return (
     <svg width={width} height="8" aria-hidden="true" className="shrink-0">
-      <path d={`M1 4 H${width - 1}`} stroke={color} strokeWidth="2.6" strokeDasharray={kind === "worked" ? "5 3" : undefined} strokeLinecap="round" />
+      <path d={`M1 4 H${width - 1}`} stroke={color} strokeWidth="2.6" strokeDasharray={SAMPLE_DASH[kind]} strokeLinecap="round" />
     </svg>
   );
 }
@@ -499,7 +509,8 @@ function PersonMap({ circle, thisCik, showAll, paint, onPerson, onBoard }: {
                 <g key={f.key} className={f.home ? "group cursor-pointer" : undefined} onClick={f.home ? () => onPerson(f) : undefined}>
                   <title>{k ? `${f.name}: ${f.ties.map(why).join("; ")}` : f.name}</title>
                   <path d={curve(BX + BR, by, FX - 9, y)} fill="none" stroke={k ? color : C.line} strokeWidth={k ? 2.3 : 1.3}
-                        strokeDasharray={k && !solid ? KIND.worked.dash : undefined} strokeLinecap="round" />
+                        strokeDasharray={k && !solid ? (f.ties.some((t) => t.kind === "worked") ? KIND.worked.dash : KIND.affiliated.dash) : undefined}
+                        strokeLinecap="round" />
                   <circle cx={FX} cy={y} r={k ? 7 : 4.5} fill={color} stroke="#fff" strokeWidth={k ? 2 : 0} />
                   <text x={FX + 14} y={y + 5} fontSize={k ? 15 : 13.5} fontWeight={k ? 700 : 400} fill={k ? textColour(color) : C.muted}
                         className={f.home ? "group-hover:underline" : undefined}>
@@ -508,7 +519,7 @@ function PersonMap({ circle, thisCik, showAll, paint, onPerson, onBoard }: {
                   {f.ties.slice(0, 2).map((t, j) => (
                     <g key={t.key}>
                       <path d={`M${FX + 15} ${y + 18 + j * 17} H${FX + 31}`} stroke={C.slate} strokeWidth={2.2} strokeLinecap="round"
-                            strokeDasharray={t.kind === "worked" ? "5 3" : undefined} />
+                            strokeDasharray={SAMPLE_DASH[t.kind]} />
                       <text x={FX + 37} y={y + 22 + j * 17} fontSize={12.5} fill={C.text}>
                         {short(how(t), 34)}{j === 1 && f.ties.length > 2 ? `  +${f.ties.length - 2} more` : ""}
                       </text>
@@ -851,7 +862,9 @@ function RingList({ data, selected, paint, onPerson }: {
               <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-gray-900">
                 <LineSample color={color} kind={g.kind} />{g.company}<Tag kind="grey">{KIND[g.kind].label}</Tag>
               </div>
-              <div className="text-[13px] text-gray-600">{g.kind === "now" ? `All sit on ${bare(g.company)}'s board now` : `All worked at ${bare(g.company)} at some time`}</div>
+              <div className="text-[13px] text-gray-600">{g.kind === "now" ? `All sit on ${bare(g.company)}'s board now`
+                : g.kind === "worked" ? `All were at ${bare(g.company)} in overlapping years`
+                : `All were at ${bare(g.company)}, not shown to be at the same time`}</div>
             </div>
             <div className="px-4 py-3">
               <ul className="space-y-1">
@@ -916,7 +929,7 @@ export function BoardConnectionsModal({ start, startName, thisCik, onClose, onPr
   // the other members of each board, besides the people the director knows: hidden by default
   const [showAll, setShowAll] = useState(false);
   // which links count: sitting together now, a past workplace in common
-  const [kinds, setKinds] = useState<Kinds>({ now: true, worked: true });
+  const [kinds, setKinds] = useState<Kinds>({ now: true, worked: true, affiliated: true });
   // the page (its place in the trail) on which a board opened from a director was narrowed to that
   // director's own connections; a board opens whole
   const [onlyAt, setOnlyAt] = useState<number | null>(null);
@@ -1011,9 +1024,9 @@ export function BoardConnectionsModal({ start, startName, thisCik, onClose, onPr
     : assignColours((raw?.shared || []).map((g) => g.key), colours.current)), [raw, rawCircle, focus.kind]);
 
   // how many links of each kind there are here, for the filter buttons
-  const counts: Record<Kind, number> = { now: 0, worked: 0 };
+  const counts: Record<Kind, number> = { now: 0, worked: 0, affiliated: 0 };
   if (rawCircle && focus.kind === "person") {
-    rawCircle.boards.forEach((b) => b.members.forEach((f) => (["now", "worked"] as Kind[]).forEach((k) => {
+    rawCircle.boards.forEach((b) => b.members.forEach((f) => KINDS.forEach((k) => {
       if (f.ties.some((t) => t.kind === k)) counts[k] += 1;
     })));
   } else if (raw) {
@@ -1030,20 +1043,20 @@ export function BoardConnectionsModal({ start, startName, thisCik, onClose, onPr
         : `${selectedName} shares no company${hasLinks ? " of this kind" : ""} with the other ${plural(data.members.length - 1, "director")} on this board.`)
       : data.shared.length
         ? `${linked} of ${data.members.length} directors on this board already know each other, through ${plural(data.shared.length, "shared company", "shared companies")}.`
-        : `No two of the ${data.members.length} directors on this board share another company${kinds.now && kinds.worked ? "" : " of this kind"}.`;
+        : `No two of the ${data.members.length} directors on this board share another company${KINDS.every((k) => kinds[k]) ? "" : " of this kind"}.`;
   } else if (circle) {
     const known = circle.boards.reduce((s, b) => s + b.members.filter((f) => f.ties.length).length, 0);
     const left = circle.former?.length || 0;
     title = circle.name;
     summary = `${circle.name} sits on ${plural(circle.boards.length, "board")} now${left ? ` and has left ${plural(left, "other")}` : ""}. On ${circle.boards.length === 1 ? "the current one" : "the current ones"}, `
-      + (known ? `${surname(circle.name)} already knows ${plural(known, "director")}.` : `${surname(circle.name)} shares no company with the other directors${kinds.now && kinds.worked ? "" : " of this kind"}.`);
+      + (known ? `${surname(circle.name)} already knows ${plural(known, "director")}.` : `${surname(circle.name)} shares no company with the other directors${KINDS.every((k) => kinds[k]) ? "" : " of this kind"}.`);
   } else {
     title = startName || "Board connections";
   }
 
   const chip = (k: Kind) => (
     <button key={k} type="button" aria-pressed={kinds[k]}
-            onClick={() => setKinds((s) => (s[k] && !s[k === "now" ? "worked" : "now"] ? s : { ...s, [k]: !s[k] }))}
+            onClick={() => setKinds((s) => (s[k] && KINDS.filter((x) => s[x]).length === 1 ? s : { ...s, [k]: !s[k] }))}
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[13px] font-medium transition ${
               kinds[k] ? "border-gray-700 bg-gray-100 text-gray-900" : "border-gray-200 text-gray-500"}`}>
       <LineSample color={kinds[k] ? C.ink : "#9ca3af"} kind={k} />
@@ -1100,7 +1113,7 @@ export function BoardConnectionsModal({ start, startName, thisCik, onClose, onPr
           {raw && (
             <div className="ml-auto flex flex-wrap items-center gap-2">
               <span className="text-gray-500">Show links:</span>
-              {chip("now")}{chip("worked")}
+              {KINDS.map(chip)}
               {focus.kind === "person" && circle && (
                 <button type="button" onClick={() => setShowAll((v) => !v)} aria-pressed={showAll}
                         className={`rounded-full border px-3 py-1 text-[13px] font-medium ${showAll ? "border-gray-700 bg-gray-100 text-gray-900" : "border-gray-200 text-gray-700 hover:border-gray-400"}`}>
@@ -1171,6 +1184,7 @@ export function BoardConnectionsModal({ start, startName, thisCik, onClose, onPr
           )}
           <span className="inline-flex items-center gap-1.5"><LineSample color={C.ink} kind="now" width={26} />{KIND.now.long}</span>
           <span className="inline-flex items-center gap-1.5"><LineSample color={C.ink} kind="worked" width={26} />{KIND.worked.long}</span>
+          <span className="inline-flex items-center gap-1.5"><LineSample color={C.ink} kind="affiliated" width={26} />{KIND.affiliated.long}</span>
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-flex gap-0.5" aria-hidden="true">
               {SERIES.slice(0, 4).map((c) => <span key={c} className={`inline-block h-2.5 w-2.5 ${focus.kind === "person" ? "rounded-full" : "rounded-sm"}`} style={{ background: c }} />)}

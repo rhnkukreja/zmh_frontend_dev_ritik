@@ -125,6 +125,12 @@ const initialState: any = {
       pathname: "/proxy-contest?tab=detailed",
       title: "Campaign Details",
     },
+    {
+      icon: "Swords",
+      pathname: "/contest-tracker",
+      title: "Contest Tracker",
+      badge: "Beta",
+    },
     // {
     //   icon: "PanelTopClose",
     //   pathname: "/point-of-sale",

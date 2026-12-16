@@ -84,6 +84,7 @@ import CaseStudies from "@/pages/CaseStudies";
 import DetailCaseStudies from "@/pages/CaseStudies/DetailCaseStudies";
 import ActivistFilings from "@/pages/ActivistFilings";
 import ActivistCampaigns from "@/pages/ActivistCampaigns";
+import ContestTracker from "@/pages/ContestTracker";
 import DetailShareHolder from "@/pages/sharedHolder/components/DetailShareHolder";
 import InvestorCardDetails from "@/pages/InvestorCardDetails";
 import AgmSummaryDetails from "@/pages/AgmSummaryDetails";
@@ -502,6 +503,11 @@ function Router() {
           path: "activist-campaigns",
           element: <ActivistCampaigns />,
           data: { titleName: "Activist Campaigns - ZMH Analytics" },
+        },
+        {
+          path: "contest-tracker",
+          element: <ContestTracker />,
+          data: { titleName: "Contest Tracker - ZMH Analytics" },
         },
         {
           path: "investor-details",

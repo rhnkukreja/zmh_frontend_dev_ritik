@@ -103,6 +103,7 @@ const getSidebarGroup = (menu: string | FormattedMenu) => {
       "Activist Profile",
       "Voting Analytics",
       "Campaign Details",
+      "Contest Tracker",
     ].includes(menu.title)
   ) {
     return "Proxy Contests";
