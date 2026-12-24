@@ -311,7 +311,14 @@ function Main() {
   // scrape timeout plus a ~90s staleness grace period before /poll-status
   // gives up on a name, but this is a client-side last-resort: if a name
   const pendingStartTimesRef = useRef<Map<string, number>>(new Map());
-  const MAX_POLL_DURATION_MS = 120000;
+  // Check every 6 s for the first 3 minutes, then every 20 s, and give up only after 15 minutes.
+  // The backend scrapes 6 at a time and one scrape may take up to 4 minutes, so a big ownership list
+  // can finish well after 3 minutes; giving up at 3 left 53 finished investors with no "i" button
+  // until the page was reloaded (2026-12-24).
+  const FAST_POLL_MS = 6000;
+  const SLOW_POLL_MS = 20000;
+  const SLOW_POLL_AFTER_MS = 180000;
+  const MAX_POLL_DURATION_MS = 900000;
 
   // Initial bulk fetch on data load.
   useEffect(() => {
@@ -421,7 +428,13 @@ function Main() {
       }
     };
 
-    pollTimerRef.current = setTimeout(poll, 6000);
+    // Slow down once every name still waiting has been waiting longer than 3 minutes
+    const now = Date.now();
+    const allWaitingLong = Array.from(pendingInvestors).every((name) => {
+      const startedAt = pendingStartTimesRef.current.get(name);
+      return startedAt !== undefined && now - startedAt > SLOW_POLL_AFTER_MS;
+    });
+    pollTimerRef.current = setTimeout(poll, allWaitingLong ? SLOW_POLL_MS : FAST_POLL_MS);
     
     return () => {
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);

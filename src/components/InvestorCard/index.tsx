@@ -108,6 +108,18 @@ type OwnershipComparisonRow = {
 
 type OwnershipView = "all" | "separate";
 
+// Our saved copy of the brochure (the PDF its summary was written from) is in the public media bucket.
+// SEC's own link stops working ("No data found.") once the firm files a newer brochure, so the copy is
+// shown first and SEC's link only when there is no copy.
+const MEDIA_BUCKET_URL = "https://zmh-official-website-media-bucket.s3.us-east-2.amazonaws.com/";
+const brochurePdfUrl = (info: any): string | null => {
+  const key = typeof info?.adv_pdf_s3_url === "string" ? info.adv_pdf_s3_url.trim() : "";
+  if (key.startsWith("ZMH_AI_CHATBOT/") && key.endsWith(".pdf")) {
+    return MEDIA_BUCKET_URL + key.split("/").map(encodeURIComponent).join("/");
+  }
+  return info?.brochure_url || null;
+};
+
 const index = ({ onLoaded, autoScrapedData = {}, pendingInvestors = new Set() }: InvestorCardProps) => {
 
   const [isScrapingPdf, setIsScrapingPdf] = useState(false);
@@ -1978,7 +1990,7 @@ const isActivelyScraping =
 
 
 
-  {(summaryData.brochure_url || summaryData.brochure_page_url) && (
+  {(brochurePdfUrl(summaryData) || summaryData.brochure_page_url) && (
   <div>
     {/* HEADER */}
     <div
@@ -2000,10 +2012,10 @@ const isActivelyScraping =
     {/* COLLAPSIBLE CONTENT */}
     {showAdvBrochure && (
       <div className="px-6 pb-6">
-        {summaryData.brochure_url ? (
+        {brochurePdfUrl(summaryData) ? (
           <div className="border border-slate-200 rounded-md overflow-hidden bg-slate-100 shadow-inner">
             <iframe
-              src={summaryData.brochure_url}
+              src={brochurePdfUrl(summaryData)}
               width="100%"
               height="600px"
               title="SEC Brochure PDF"
