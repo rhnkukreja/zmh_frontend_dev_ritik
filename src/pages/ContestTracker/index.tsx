@@ -9,6 +9,7 @@ import { getCreatorEmail } from "@/utils/currentUser";
 import {
   AdvisorSide,
   Contest,
+  ContestBriefing,
   ContestDetail,
   ContestDocument,
   ContestStatus,
@@ -35,7 +36,7 @@ const POLL_MS = 15000;
 const POLL_LIMIT_MS = 20 * 60 * 1000;
 
 const STATUS_TABS: Array<{ key: ContestStatus | "all"; label: string }> = [
-  { key: "monitoring", label: "Monitoring" },
+  { key: "monitoring", label: "Live" },
   { key: "proposed", label: "Proposed" },
   { key: "closed", label: "Closed" },
   { key: "rejected", label: "Rejected" },
@@ -85,6 +86,122 @@ const StatusPill = ({ status }: { status: ContestStatus }) => (
     {status}
   </span>
 );
+
+// Days from today to an ISO date (negative once it has passed); null when there is no date.
+const daysUntil = (iso?: string | null) => {
+  if (!iso) return null;
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00`);
+  if (isNaN(d.getTime())) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((d.getTime() - today.getTime()) / 86400000);
+};
+
+const CHIP = "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold";
+
+// A monitored contest shows how far away its annual meeting is; any other shows its status.
+const MeetingChip = ({ c }: { c: Contest }) => {
+  if (c.status !== "monitoring") return <StatusPill status={c.status} />;
+  const n = daysUntil(c.agm_date);
+  if (n === null) return <span className={`${CHIP} bg-slate-100 text-slate-500`} title="Annual meeting date not set">No date</span>;
+  if (n < 0) return <span className={`${CHIP} bg-slate-100 text-slate-600`} title={`Annual meeting ${fmtDate(c.agm_date)}`}>Held</span>;
+  const tone = n <= 7 ? "bg-rose-100 text-rose-700" : n <= 30 ? "bg-amber-100 text-amber-800" : "bg-emerald-50 text-emerald-700";
+  return (
+    <span className={`${CHIP} ${tone}`} title={`Annual meeting ${fmtDate(c.agm_date)}`}>
+      {n === 0 ? "Today" : `${n} day${n === 1 ? "" : "s"}`}
+    </span>
+  );
+};
+
+const StatTile = ({ label, value, note, accent, noteClass }: {
+  label: string; value: ReactNode; note?: ReactNode; accent: string; noteClass?: string;
+}) => (
+  <div className="rounded-xl border border-l-4 border-slate-200 bg-white px-4 py-3 shadow-sm" style={{ borderLeftColor: accent }}>
+    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
+    <div className="mt-0.5 text-2xl font-bold text-slate-800">{value}</div>
+    {note != null && <div className={`truncate text-xs ${noteClass || "text-slate-500"}`}>{note}</div>}
+  </div>
+);
+
+// Approved (or kept) documents split by side, as a two-colour bar.
+const SideShareBar = ({ docs }: { docs: ContestDocument[] }) => {
+  const activist = docs.filter((d) => d.side === "Activist").length;
+  const company = docs.length - activist;
+  if (!docs.length) return null;
+  const pct = Math.round((activist / docs.length) * 100);
+  return (
+    <div>
+      <div className="mb-1 flex justify-between text-[11px] text-slate-500">
+        <span>Activist documents <b style={{ color: THEME_MAROON }}>{activist}</b></span>
+        <span>Company documents <b style={{ color: COMPANY_BLUE }}>{company}</b></span>
+      </div>
+      <div className="flex h-2 overflow-hidden rounded-full bg-slate-100">
+        <div style={{ width: `${pct}%`, background: THEME_MAROON }} />
+        <div style={{ width: `${100 - pct}%`, background: COMPANY_BLUE }} />
+      </div>
+    </div>
+  );
+};
+
+const ADVISOR_RE = /\b(ISS|Glass Lewis|Egan[- ]Jones)\b/i;
+const MEETING_RE = /\b(annual meeting|special meeting|meeting held|results?|elected|certif)/i;
+const ADVISOR_VIOLET = "#7c3aed";
+
+// The summary's key dates on one line: activist events maroon, company blue, proxy advisors violet.
+const ContestTimeline = ({ events, docs, onOpenDoc }: {
+  events: ContestBriefing["key_dates"];
+  docs: ContestDocument[];
+  onOpenDoc: (id: number) => void;
+}) => {
+  const byId = new Map(docs.map((d) => [d.id, d]));
+  const dated = events.filter((e) => e.date).sort((x, y) => (x.date || "").localeCompare(y.date || ""));
+  const undated = events.filter((e) => !e.date);
+  if (!dated.length && !undated.length) return null;
+  const colour = (e: ContestBriefing["key_dates"][number]) => {
+    if (ADVISOR_RE.test(e.event)) return ADVISOR_VIOLET;
+    if (MEETING_RE.test(e.event)) return "#0f172a";
+    const sides = e.sources.map((id) => byId.get(id)?.side).filter(Boolean);
+    const a = sides.filter((s) => s === "Activist").length;
+    const c = sides.length - a;
+    return a > c ? THEME_MAROON : c > a ? COMPANY_BLUE : "#94a3b8";
+  };
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-slate-800">Contest timeline</div>
+        <div className="flex gap-3 text-[11px] text-slate-500">
+          {[["Activist", THEME_MAROON], ["Company", COMPANY_BLUE], ["Proxy advisor", ADVISOR_VIOLET], ["Meeting / result", "#0f172a"]].map(([l, col]) => (
+            <span key={l} className="flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: col }} />{l}</span>
+          ))}
+        </div>
+      </div>
+      {!!dated.length && (
+        <div className="overflow-x-auto pb-1">
+          <div className="relative flex min-w-max gap-2">
+            <div className="absolute left-6 right-6 top-[7px] h-0.5 bg-slate-200" />
+            {dated.map((e, i) => {
+              const first = e.sources.find((id) => byId.has(id));
+              return (
+                <button key={i} type="button" disabled={first == null} onClick={() => first != null && onOpenDoc(first)}
+                  title={first != null ? "Open the document this comes from" : undefined}
+                  className="relative flex w-32 flex-col items-center text-center disabled:cursor-default">
+                  <span className="h-4 w-4 rounded-full border-[3px] border-white shadow-[0_0_0_1px_#d6d9df]" style={{ background: colour(e) }} />
+                  <span className="mt-1.5 text-[11px] font-semibold text-slate-700">{fmtDate(e.date)}</span>
+                  <span className="text-[11px] leading-tight text-slate-500">{e.event}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {!!undated.length && (
+        <div className="mt-2 text-[11px] text-slate-500">
+          <span className="font-medium">Date not given: </span>{undated.map((e) => e.event).join(" · ")}
+        </div>
+      )}
+    </div>
+  );
+};
 
 // ─── New contest modal ──────────────────────────────────────────────────────────────────
 
@@ -166,6 +283,7 @@ const NewContestModal = ({ onClose, onCreated }: { onClose: () => void; onCreate
             <label className="block text-sm">
               <span className="font-medium text-slate-700">Annual meeting date</span>
               <input type="date" className={field} value={agmDate} onChange={(e) => setAgmDate(e.target.value)} />
+              <span className="text-xs text-slate-500">Optional. Read from the proxy on SEC if empty.</span>
             </label>
             <label className="block text-sm">
               <span className="font-medium text-slate-700">Proxy season</span>
@@ -194,29 +312,29 @@ const DOC_TABS: Array<{ key: DocTab; label: string; help: string }> = [
   {
     key: "review",
     label: "To review",
-    help: "Documents the system found for this contest. Check the type, open the PDF, then Approve the ones to keep or Remove the rest.",
+    help: "New documents found for this contest. Approve the ones to keep, remove the rest.",
   },
   {
     key: "approved",
     label: "Approved",
-    help: "The contest's final document list. Their PDFs are stored, and their type and file name no longer change.",
+    help: "Documents kept for this contest.",
   },
   {
     key: "excluded",
     label: "Left out",
-    help: "Documents the system decided are not needed (proxy statements, vote reminders, duplicates…), with the reason. Use Keep it if one was wrong.",
+    help: "Documents the system skipped, like duplicates or vote reminders. Click Keep it if one is needed.",
   },
   {
     key: "removed",
     label: "Removed",
-    help: "Documents an analyst removed. Restore puts one back in To review.",
+    help: "Documents that were removed. Click Restore to bring one back.",
   },
 ];
 
 const SideTag = ({ side, who }: { side: "Activist" | "Company"; who?: string | null }) => (
-  <span className="inline-flex items-center gap-1.5 text-xs font-medium"
+  <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold ${side === "Activist" ? "bg-rose-50" : "bg-blue-50"}`}
     style={{ color: side === "Activist" ? THEME_MAROON : COMPANY_BLUE }}>
-    <span className="h-2 w-2 rounded-full" style={{ background: side === "Activist" ? THEME_MAROON : COMPANY_BLUE }} />
+    <span className="h-1.5 w-1.5 rounded-full" style={{ background: side === "Activist" ? THEME_MAROON : COMPANY_BLUE }} />
     {side === "Activist" && who ? <span title={who}>{shortName(who)}</span> : side}
   </span>
 );
@@ -245,7 +363,7 @@ const DocumentRow = ({
   const cell = "px-3 py-2.5 align-middle";
   return (
     <>
-      <tr className="border-t border-slate-100 hover:bg-slate-50/70">
+      <tr className={`border-t border-slate-100 ${flagged ? "bg-amber-50/50 hover:bg-amber-50" : "hover:bg-slate-50/70"}`}>
         <td className={`${cell} whitespace-nowrap text-sm tabular-nums text-slate-600`}>{fmtDate(doc.document_date)}</td>
         <td className={`${cell} whitespace-nowrap`}><SideTag side={doc.side} who={several ? doc.activist : null} /></td>
         <td className={`${cell} w-48`}>
@@ -269,7 +387,9 @@ const DocumentRow = ({
               </optgroup>
             </select>
           ) : (
-            <span className="text-sm text-slate-700">{doc.document_type || "—"}</span>
+            doc.document_type
+              ? <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{doc.document_type}</span>
+              : <span className="text-sm text-slate-400">—</span>
           )}
           {doc.document_type?.endsWith("Deck") && doc.status !== "approved" && (
             <div className="mt-0.5 text-[10px] text-slate-400"
@@ -285,7 +405,7 @@ const DocumentRow = ({
             <span className="truncate text-sm font-medium text-slate-800" title={title}>{title}</span>
             {notSec && (
               <span className="shrink-0 rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800"
-                title="Found outside SEC; checked against the SEC filings, so a copy of one is left out as its duplicate.">
+                title="Found outside SEC (website or news release)">
                 {doc.source}
               </span>
             )}
@@ -493,8 +613,8 @@ const SummaryView = ({
   );
   const Points = ({ title, points, tone }: { title: string; points: SourcedPoint[]; tone?: "a" | "c" }) =>
     points.length ? (
-      <div>
-        <h4 className="mb-1.5 text-sm font-semibold"
+      <div className={`rounded-xl border-l-4 px-4 py-3 ${tone === "a" ? "border-[#8b1828] bg-rose-50/50" : tone === "c" ? "border-blue-500 bg-blue-50/50" : "border-slate-300 bg-slate-50"}`}>
+        <h4 className="mb-1.5 text-[11px] font-bold uppercase tracking-wide"
           style={{ color: tone === "a" ? THEME_MAROON : tone === "c" ? COMPANY_BLUE : "#334155" }}>
           {title}
         </h4>
@@ -516,7 +636,7 @@ const SummaryView = ({
           {building
             ? "Building the summary… this takes a minute or two."
             : s && !s.error
-              ? `Built ${fmtDateTime(s.generated_at)} from ${s.based_on?.length || 0} approved document(s)${s.ai_cost_usd != null ? ` · AI cost $${s.ai_cost_usd.toFixed(4)}` : ""}.`
+              ? `Built ${fmtDateTime(s.generated_at)} from ${s.based_on?.length || 0} approved document(s).`
               : "Built from the approved documents only, so it reflects what an analyst has checked."}
           {info?.out_of_date && !building && (
             <span className="ml-1 font-medium text-amber-700">Approved documents have changed since; rebuild to include them.</span>
@@ -540,100 +660,79 @@ const SummaryView = ({
       )}
 
       {b && (
-        <>
-          <p className="text-[15px] leading-relaxed text-slate-800">{b.overview}</p>
-          {b.latest && (
-            <div className="rounded-md border-l-4 border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-              <span className="font-medium">Latest: </span>{b.latest}
-            </div>
-          )}
-          {advisors.length > 0 && (
-            <div className="rounded-md border border-slate-300 bg-white shadow-sm">
-              <h4 className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-sm font-bold text-slate-800">
-                Proxy advisor recommendations
-              </h4>
-              <div className="divide-y divide-slate-100">
-                {advisors.map((a, i) => (
-                  <div key={i} className="px-3 py-2.5 text-sm">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <b className="text-[15px] text-slate-900">{a.advisor}</b>
-                      <span className={`rounded border px-2 py-0.5 text-xs font-bold uppercase tracking-wide ${ADVISOR_STYLE[a.side]}`}>
-                        {a.side}
-                      </span>
-                      {a.card && <b className="text-xs text-slate-700">{a.card.toUpperCase()} card</b>}
-                      <span className="text-xs text-slate-500">
-                        {[a.date ? fmtDate(a.date) : null, a.reported_by.length ? `reported by ${a.reported_by.join(" and ")}` : null]
-                          .filter(Boolean).join(" · ")}
-                      </span>
-                      <Sources ids={a.sources} />
-                    </div>
-                    {a.summary && <p className="mt-1 text-slate-700">{a.summary}</p>}
-                    <div className="mt-1 space-y-0.5 text-xs text-slate-600">
-                      {([
-                        ["FOR", "activist nominees", a.for_activist_nominees],
-                        // only telling when it backs some of them (a Split); on a Management call it is every one
-                        ["NOT backed", "activist nominees", a.for_activist_nominees.length ? a.activist_nominees_not_backed || [] : []],
-                        ["FOR", "company nominees", a.for_company_nominees],
-                        ["WITHHOLD", "from company nominees", a.withhold_from_company_nominees],
-                        ["WITHHOLD", "from activist nominees", a.withhold_from_activist_nominees],
-                      ] as Array<[string, string, string[]]>).filter(([, , names]) => names.length > 0).map(([verb, whom, names]) => (
-                        <div key={verb + whom}>
-                          <b className={verb === "FOR" ? "text-emerald-700" : verb === "WITHHOLD" ? "text-rose-700" : "text-slate-500"}>{verb}</b> {whom}:{" "}
-                          <span className="text-slate-800">{names.map((n) => (n.toLowerCase() === "all" ? "all" : n)).join(", ")}</span>
-                        </div>
-                      ))}
-                    </div>
-                    {a.ambiguous && (
-                      <div className="mt-1.5 flex items-start gap-1.5 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">
-                        <Lucide icon="AlertTriangle" className="mt-px h-3.5 w-3.5 shrink-0" />
-                        <span><b>Check:</b> {a.ambiguity || "an analyst should confirm this reading"}</span>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-              <div className="border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-400">
-                A WITHHOLD on a company nominee is not counted as support for the activist.
-              </div>
-            </div>
-          )}
-          <div className="grid gap-5 md:grid-cols-2">
-            <div className="space-y-4">
-              <Points title="Activist's case" points={b.activist_case} tone="a" />
-              <Points title="What the activist wants" points={b.activist_asks} tone="a" />
-            </div>
-            <div className="space-y-4">
-              <Points title="Company's response" points={b.company_case} tone="c" />
-            </div>
-          </div>
-          <div className="grid gap-5 md:grid-cols-2">
-            <Points title="Nominees" points={b.nominees} />
-            {advisors.length === 0 && b.proxy_advisors.length > 0 && (
-              <div>
-                <h4 className="mb-1.5 text-sm font-semibold text-slate-700">Proxy advisors</h4>
-                <ul className="space-y-1 text-sm text-slate-700">
-                  {b.proxy_advisors.map((a, i) => (
-                    <li key={i}><b>{a.advisor}:</b> {a.recommendation}<Sources ids={a.sources} /></li>
-                  ))}
-                </ul>
+        <div className="grid gap-5 lg:grid-cols-3">
+          <div className="space-y-4 lg:col-span-2">
+            {b.latest && (
+              <div className="flex gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500" />
+                <span><b>Latest: </b>{b.latest}</span>
               </div>
             )}
-          </div>
-          {b.key_dates.length > 0 && (
-            <div>
-              <h4 className="mb-1.5 text-sm font-semibold text-slate-700">Key dates</h4>
-              <div className="space-y-1">
-                {/* in date order (the model does not always give them so); undated ones last */}
-                {[...b.key_dates].sort((x, y) => (x.date || "9999").localeCompare(y.date || "9999")).map((k, i) => (
-                  <div key={i} className="flex gap-3 text-sm">
-                    <span className="w-28 shrink-0 tabular-nums text-slate-500">{k.date ? fmtDate(k.date) : "—"}</span>
-                    <span className="text-slate-700">{k.event}<Sources ids={k.sources} /></span>
-                  </div>
-                ))}
-              </div>
+            <p className="text-[15px] leading-7 text-slate-700">{b.overview}</p>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Points title="Activist's case" points={b.activist_case} tone="a" />
+              <Points title="Company's response" points={b.company_case} tone="c" />
             </div>
-          )}
-        </>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Points title="What the activist wants" points={b.activist_asks} tone="a" />
+              <Points title="Nominees" points={b.nominees} />
+            </div>
+          </div>
+
+          <div>
+            <h4 className="mb-2 text-sm font-semibold text-slate-800">Proxy advisors</h4>
+            <div className="space-y-2.5">
+              {advisors.map((a, i) => (
+                <div key={i} className={`rounded-xl border p-3 text-sm ${ADVISOR_STYLE[a.side]}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <b className="text-[15px] text-slate-900">{a.advisor}</b>
+                    <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide">{a.side}</span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    {[a.card ? `${a.card.toUpperCase()} card` : null, a.date ? fmtDate(a.date) : null,
+                      a.reported_by.length ? `reported by ${a.reported_by.join(" and ")}` : null].filter(Boolean).join(" · ")}
+                    <Sources ids={a.sources} />
+                  </div>
+                  {a.summary && <p className="mt-1.5 text-slate-700">{a.summary}</p>}
+                  <div className="mt-1 space-y-0.5 text-xs text-slate-600">
+                    {([
+                      ["FOR", "activist nominees", a.for_activist_nominees],
+                      // only telling when it backs some of them (a Split); on a Management call it is every one
+                      ["NOT backed", "activist nominees", a.for_activist_nominees.length ? a.activist_nominees_not_backed || [] : []],
+                      ["FOR", "company nominees", a.for_company_nominees],
+                      ["WITHHOLD", "from company nominees", a.withhold_from_company_nominees],
+                      ["WITHHOLD", "from activist nominees", a.withhold_from_activist_nominees],
+                    ] as Array<[string, string, string[]]>).filter(([, , names]) => names.length > 0).map(([verb, whom, names]) => (
+                      <div key={verb + whom}>
+                        <b className={verb === "FOR" ? "text-emerald-700" : verb === "WITHHOLD" ? "text-rose-700" : "text-slate-500"}>{verb}</b> {whom}:{" "}
+                        <span className="text-slate-800">{names.map((n) => (n.toLowerCase() === "all" ? "all" : n)).join(", ")}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {a.ambiguous && (
+                    <div className="mt-1.5 flex items-start gap-1.5 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                      <Lucide icon="AlertTriangle" className="mt-px h-3.5 w-3.5 shrink-0" />
+                      <span><b>Check:</b> {a.ambiguity || "an analyst should confirm this reading"}</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {advisors.length === 0 && b.proxy_advisors.map((a, i) => (
+                <div key={i} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+                  <b>{a.advisor}:</b> {a.recommendation}<Sources ids={a.sources} />
+                </div>
+              ))}
+              {advisors.length === 0 && b.proxy_advisors.length === 0 && (
+                <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-400">
+                  No ISS, Glass Lewis or Egan-Jones report in the approved documents yet.
+                </div>
+              )}
+              {advisors.length > 0 && (
+                <div className="text-[11px] text-slate-400">A WITHHOLD on a company nominee is not counted as support for the activist.</div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {!!s?.tables?.length && (
@@ -678,12 +777,77 @@ const SummaryView = ({
 
 // ─── Contest detail ─────────────────────────────────────────────────────────────────────
 
-const Fact = ({ label, children }: { label: string; children: ReactNode }) => (
-  <div>
-    <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{label}</div>
-    <div className="text-sm text-slate-700">{children}</div>
-  </div>
-);
+// The backend's collection note ends with its AI cost; cost is never shown on the page.
+const withoutCost = (note: string) => note.replace(/\s*AI cost \$[\d.,]+(\s*\(\d+ calls?\))?\.?/gi, "").trim();
+
+const HERO_BTN = "inline-flex items-center rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-[#8b1828] shadow-sm hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60";
+const HERO_BTN_GHOST = "inline-flex items-center rounded-lg border border-white/40 bg-white/10 px-3.5 py-2 text-sm font-semibold text-white hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-60";
+const HERO_STATUS: Record<ContestStatus, string> = {
+  monitoring: "bg-emerald-400 text-emerald-950",
+  proposed: "bg-amber-300 text-amber-950",
+  closed: "bg-white/80 text-slate-700",
+  rejected: "bg-rose-200 text-rose-900",
+};
+const DATE_INPUT = "w-[8.75rem] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-sm font-medium text-slate-700 hover:border-slate-300 disabled:border-transparent disabled:bg-transparent";
+const TAB_COUNT_STYLE: Record<DocTab, string> = {
+  review: "bg-amber-100 text-amber-800",
+  approved: "bg-emerald-100 text-emerald-800",
+  excluded: "bg-slate-100 text-slate-500",
+  removed: "bg-slate-100 text-slate-500",
+};
+const WEBSITES_HELP =
+  "Each side's campaign website, found in its SEC filings. New documents posted there are picked up automatically.";
+
+// An (i) that shows its text on hover, and keeps it open on click (for touch screens).
+// (Hover is tracked here, not with Tailwind's group-hover: the app layout has "group" ancestors,
+// which would open every tip on the page at once.)
+const InfoTip = ({ children, align = "left" }: { children: ReactNode; align?: "left" | "right" }) => {
+  const [pinned, setPinned] = useState(false);
+  const [hover, setHover] = useState(false);
+  const open = pinned || hover;
+  return (
+    <span className="relative inline-flex align-middle"
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => { setHover(false); setPinned(false); }}>
+      <button type="button" aria-label="More information" onClick={() => setPinned((v) => !v)}
+        className={`rounded-full p-0.5 hover:bg-slate-100 hover:text-slate-700 ${open ? "text-slate-700" : "text-slate-400"}`}>
+        <Lucide icon="Info" className="h-4 w-4" />
+      </button>
+      <span className={`absolute top-6 z-30 w-80 rounded-lg border border-slate-200 bg-white p-3 text-left text-xs font-normal normal-case leading-relaxed tracking-normal text-slate-600 shadow-lg ${align === "right" ? "right-0" : "left-0"} ${open ? "block" : "hidden"}`}>
+        {children}
+      </span>
+    </span>
+  );
+};
+
+// A side's contest website: the short address, the document it was found in, and (for analysts) remove.
+const SiteLink = ({ site, foundIn, canEdit, acting, onRemove, onOpenSource }: {
+  site?: string | null; foundIn?: number | null; canEdit: boolean; acting: boolean; onRemove: () => void;
+  onOpenSource?: (documentId: number) => void;
+}) => {
+  if (!site) return <span className="text-xs text-slate-400">no contest website found yet</span>;
+  const short = site.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <a href={site} target="_blank" rel="noreferrer" title={site}
+        className="max-w-[18rem] truncate rounded-md bg-rose-50 px-1.5 py-0.5 text-xs font-medium text-[#8b1828] underline decoration-rose-300 underline-offset-2 hover:bg-rose-100">
+        {short}
+      </a>
+      {foundIn != null && (
+        <button type="button" onClick={() => onOpenSource?.(foundIn)}
+          title={`Found in document #${foundIn}. Click to open it.`}
+          className="shrink-0 text-[11px] text-slate-400 underline decoration-dotted underline-offset-2 hover:text-slate-700">
+          source
+        </button>
+      )}
+      {canEdit && (
+        <button disabled={acting} title="Wrong website: stop reading it and do not find it again"
+          className="shrink-0 text-slate-400 hover:text-red-600" onClick={onRemove}>
+          <Lucide icon="X" className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </span>
+  );
+};
 
 const ContestPanel = ({
   contestId,
@@ -883,6 +1047,12 @@ const ContestPanel = ({
     // A left-out document's PDF is made on first open, so its Details may now say "Stored".
     setTimeout(() => load(true), 4000);
   };
+  // A document by its number in this contest, in any list (the website "source" can be a left-out filing).
+  const openDocById = (id: number) => {
+    const d = [...(detail?.documents || []), ...(detail?.excluded || []), ...(detail?.removed || [])].find((x) => x.id === id);
+    if (d) onView(d);
+    else toast.info(`Document #${id} is not in this contest's lists.`);
+  };
 
   const lists = useMemo(() => {
     const docs = detail?.documents || [];
@@ -911,80 +1081,109 @@ const ContestPanel = ({
 
   return (
     <div className="space-y-4">
-      {/* Header */}
-      <div className="rounded-lg border border-slate-200 bg-white p-5">
-        {/* never wraps: the buttons stay in the top-right corner whatever the title's length or the buttons shown */}
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-semibold text-slate-800">
-                {c.company_name}
-                {c.ticker && <span className="ml-1.5 font-normal text-slate-400">{c.ticker}</span>}
-              </h2>
-              <StatusPill status={c.status} />
+      {/* Header: the maroon band stays in view below the app's top bar (65px) while the page scrolls */}
+        <div className="sticky top-[65px] z-[15] rounded-t-xl px-6 py-5 text-white shadow-md lg:top-0"
+          style={{ background: `linear-gradient(120deg, ${THEME_MAROON} 0%, #a61f33 55%, #c2414f 100%)` }}>
+          {/* never wraps: the buttons stay in the top-right corner whatever the title's length or the buttons shown */}
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-2xl font-bold tracking-tight">{c.company_name}</h2>
+                {c.ticker && <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs font-semibold">{c.ticker}</span>}
+                <span className={`rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${HERO_STATUS[c.status]}`}>{c.status}</span>
+              </div>
+              <div className="mt-1 text-sm text-white/80">
+                Proxy season {c.season_year}
+                {c.agm_date ? ` · annual meeting ${fmtDate(c.agm_date)}` : " · annual meeting date not set"}
+              </div>
             </div>
-            <div className="mt-0.5 text-sm text-slate-500">
-              {activists.length > 1 ? "Activists: " : "Activist: "}
-              {activists.map((a, i) => (
-                <span key={a.name}>
-                  {i > 0 && <span className="text-slate-300"> · </span>}
-                  <span className="font-medium" style={{ color: THEME_MAROON }}>{a.name}</span>
-                  {a.website && (
-                    <a className="ml-1.5 text-xs underline" href={a.website} target="_blank" rel="noreferrer">website</a>
-                  )}
-                </span>
-              ))}
-              {activists.length > 1 && (
-                <span className="ml-2 text-xs text-slate-400">independent campaigns at the same meeting</span>
-              )}
-            </div>
+            {canEdit && (
+              <div className="ml-auto flex shrink-0 flex-wrap justify-end gap-2">
+                {c.status === "proposed" && (
+                  <>
+                    <button className={HERO_BTN} disabled={acting}
+                      onClick={() => editContest({ status: "monitoring" }, "Approved. Collecting its documents from SEC now.")}>
+                      Approve contest
+                    </button>
+                    <button className={HERO_BTN_GHOST} disabled={acting} onClick={() => editContest({ status: "rejected" }, "Marked as not a contest.")}>
+                      Not a contest
+                    </button>
+                  </>
+                )}
+                {c.status === "monitoring" && (
+                  <>
+                    <button className={HERO_BTN} disabled={acting || !!waitingSince || !!detail.collecting} onClick={collect}>
+                      <Lucide icon="RefreshCw" className={`mr-1.5 inline h-4 w-4 ${waitingSince || detail.collecting ? "animate-spin" : ""}`} />
+                      {waitingSince || detail.collecting ? "Checking SEC…" : "Check SEC now"}
+                    </button>
+                    <button className={HERO_BTN_GHOST} disabled={acting}
+                      onClick={() => editContest({ status: "closed" }, "Closed. SEC is no longer checked for this contest.")}>
+                      Close
+                    </button>
+                  </>
+                )}
+                {c.status === "closed" && (
+                  <button className={HERO_BTN} disabled={acting} onClick={() => editContest({ status: "monitoring" }, "Reopened.")}>
+                    Reopen
+                  </button>
+                )}
+                {c.status === "rejected" && (
+                  <button className={HERO_BTN_GHOST} disabled={acting} onClick={() => editContest({ status: "proposed" })}>
+                    Back to proposed
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-          {canEdit && (
-            <div className="ml-auto flex shrink-0 flex-wrap justify-end gap-2">
-              {c.status === "proposed" && (
-                <>
-                  <Button variant="primary" disabled={acting}
-                    onClick={() => editContest({ status: "monitoring" }, "Approved. Collecting its documents from SEC now.")}>
-                    Approve contest
-                  </Button>
-                  <Button variant="outline-danger" disabled={acting} onClick={() => editContest({ status: "rejected" }, "Marked as not a contest.")}>
-                    Not a contest
-                  </Button>
-                </>
-              )}
-              {c.status === "monitoring" && (
-                <>
-                  <Button variant="outline-primary" disabled={acting || !!waitingSince || !!detail.collecting} onClick={collect}>
-                    <Lucide icon="RefreshCw" className={`mr-1.5 h-4 w-4 ${waitingSince || detail.collecting ? "animate-spin" : ""}`} />
-                    {waitingSince || detail.collecting ? "Checking SEC…" : "Check SEC now"}
-                  </Button>
-                  <Button variant="outline-secondary" disabled={acting}
-                    onClick={() => editContest({ status: "closed" }, "Closed. SEC is no longer checked for this contest.")}>
-                    Close
-                  </Button>
-                </>
-              )}
-              {c.status === "closed" && (
-                <Button variant="outline-primary" disabled={acting} onClick={() => editContest({ status: "monitoring" }, "Reopened.")}>
-                  Reopen
-                </Button>
-              )}
-              {c.status === "rejected" && (
-                <Button variant="outline-secondary" disabled={acting} onClick={() => editContest({ status: "proposed" })}>
-                  Back to proposed
-                </Button>
-              )}
-            </div>
-          )}
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 md:grid-cols-4">
-          <Fact label="Proxy season">{c.season_year}</Fact>
-          <Fact label="Collect documents from">
-            <div className="flex items-center gap-1.5">
+      <div className="!mt-0 rounded-b-xl border border-t-0 border-slate-200 bg-white shadow-sm">
+        {/* Activists vs Company, each with the contest website found in its filings */}
+        <div className="grid grid-cols-1 items-start gap-4 px-6 py-4 md:grid-cols-[1fr_auto_1fr]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide" style={{ color: THEME_MAROON }}>
+              {activists.length > 1 ? "Activists" : "Activist"}
+              <InfoTip>{WEBSITES_HELP}</InfoTip>
+              {activists.length > 1 && <span className="font-normal normal-case tracking-normal text-slate-400">independent campaigns at the same meeting</span>}
+            </div>
+            <div className="mt-1.5 space-y-1.5">
+              {activists.map((a, i) => (
+                <div key={a.name} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: THEME_MAROON, opacity: i === 0 ? 1 : 0.6 }} />
+                  <b className="text-sm text-slate-800">{a.name}</b>
+                  <SiteLink site={a.website} foundIn={a.website_found_in} canEdit={canEdit} acting={acting} onOpenSource={openDocById}
+                    onRemove={() => editContest({ activist_website: "", activist_website_for: a.name, requested_by: getCreatorEmail(user) },
+                      "Website removed. It will not be found again.")} />
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="hidden self-center text-xs font-black tracking-widest text-slate-300 md:block">VS</div>
+          <div className="min-w-0 md:text-right">
+            <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: COMPANY_BLUE }}>Company</div>
+            <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 md:justify-end">
+              <b className="text-sm text-slate-800">{c.company_name}</b>
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: COMPANY_BLUE }} />
+            </div>
+            <div className="mt-0.5 flex md:justify-end">
+              <SiteLink site={c.company_website} foundIn={c.company_website_found_in} canEdit={canEdit} acting={acting} onOpenSource={openDocById}
+                onRemove={() => editContest({ company_website: "", requested_by: getCreatorEmail(user) },
+                  "Website removed. It will not be found again.")} />
+            </div>
+          </div>
+        </div>
+        <div className="px-6 pb-4">
+          <SideShareBar docs={lists.approved.length ? lists.approved : [...lists.approved, ...lists.review]} />
+        </div>
+
+        {/* Facts */}
+        <div className="grid grid-cols-1 border-t border-slate-100 md:grid-cols-3">
+          <div className="border-b border-slate-100 px-6 py-3 md:border-b-0 md:border-r">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Collect documents from</div>
+            <div className="mt-0.5 flex items-center gap-1.5">
               <input type="date" value={start} disabled={!canEdit || acting} onChange={(e) => setStart(e.target.value)}
-                title="Documents are collected from 30 days before this date. Move it earlier to fetch older ones from SEC."
-                className="w-36 rounded border border-slate-300 px-1.5 py-0.5 text-sm" />
+                title="Documents from a month before this date are collected. Pick an earlier date to get older ones."
+                className={DATE_INPUT} />
               {canEdit && start && start !== c.start_date && (
                 <Button size="sm" variant="primary" disabled={acting}
                   onClick={() => editContest({ start_date: start, requested_by: getCreatorEmail(user) },
@@ -994,11 +1193,11 @@ const ContestPanel = ({
               )}
             </div>
             <div className="text-[11px] text-slate-400">and 30 days before</div>
-          </Fact>
-          <Fact label="Annual meeting">
-            <div className="flex items-center gap-1.5">
-              <input type="date" value={agm} disabled={!canEdit || acting} onChange={(e) => setAgm(e.target.value)}
-                className="w-36 rounded border border-slate-300 px-1.5 py-0.5 text-sm" />
+          </div>
+          <div className="border-b border-slate-100 px-6 py-3 md:border-b-0 md:border-r">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Annual meeting</div>
+            <div className="mt-0.5 flex items-center gap-1.5">
+              <input type="date" value={agm} disabled={!canEdit || acting} onChange={(e) => setAgm(e.target.value)} className={DATE_INPUT} />
               {canEdit && agm !== (c.agm_date || "") && (
                 <Button size="sm" variant="primary" disabled={acting}
                   onClick={() => editContest(agm ? { agm_date: agm } : { clear_agm_date: true }, "Meeting date saved.")}>
@@ -1006,82 +1205,68 @@ const ContestPanel = ({
                 </Button>
               )}
             </div>
-          </Fact>
-          <Fact label="SEC last checked">
-            {detail.collecting ? (
-              <span className="text-amber-700">
-                {detail.collecting.stage === "reading" && detail.collecting.total
-                  ? `collecting… ${detail.collecting.done} of ${detail.collecting.total} documents`
-                  : `${detail.collecting.stage}…`}
-              </span>
-            ) : waitingSince ? <span className="text-amber-700">checking now…</span> : fmtDateTime(c.last_collected_at)}
-            {c.ai_cost && (
-              <div className="text-[11px] text-slate-400"
-                title={`Measured OpenAI cost: collecting $${(c.ai_cost.collect_usd || 0).toFixed(4)}, summaries $${(c.ai_cost.summary_usd || 0).toFixed(4)}`}>
-                AI cost so far ${c.ai_cost.total_usd.toFixed(4)} ({c.ai_cost.calls} calls)
-              </div>
-            )}
-          </Fact>
-        </div>
-
-        <div className="mt-3 border-t border-slate-100 pt-3">
-          <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Contest websites</div>
-          <div className="mt-1 space-y-1 text-sm">
-            {[
-              ...activists.map((a) => ({
-                key: a.name, site: a.website || "", foundIn: a.website_found_in,
-                label: activists.length > 1 ? shortName(a.name) : "Activist",
-                body: { activist_website: "", activist_website_for: a.name },
-              })),
-              {
-                key: "company", site: c.company_website || "", foundIn: c.company_website_found_in,
-                label: "Company", body: { company_website: "" },
-              },
-            ].map(({ key, site, foundIn, label, body }) => (
-              <div key={key} className="flex min-w-0 items-center gap-2">
-                <span className="w-28 shrink-0 text-xs text-slate-500">{label}</span>
-                {site ? (
-                  <>
-                    <a href={site} target="_blank" rel="noreferrer" className="min-w-0 truncate text-sm underline" title={site}
-                      style={{ color: THEME_MAROON }}>{site}</a>
-                    {foundIn != null && <span className="shrink-0 text-xs text-slate-400">found in #{foundIn}</span>}
-                    {canEdit && (
-                      <button disabled={acting} title="Wrong website: stop reading it and do not find it again"
-                        className="shrink-0 text-slate-400 hover:text-red-600"
-                        onClick={() => editContest({ ...body, requested_by: getCreatorEmail(user) }, "Website removed. It will not be found again.")}>
-                        <Lucide icon="X" className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <span className="text-xs text-slate-400">none found in its filings yet</span>
+            {c.agm_date && (
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                <MeetingChip c={{ ...c, status: "monitoring" }} />
+                {c.agm_date_source?.by === "sec" && (
+                  c.agm_date_source.url ? (
+                    <a href={c.agm_date_source.url} target="_blank" rel="noreferrer"
+                      title="Taken from this proxy statement on SEC. Change the date to set your own."
+                      className="text-[11px] text-slate-500 underline decoration-slate-300 hover:text-slate-700">
+                      From SEC proxy ({c.agm_date_source.form}, {fmtDate(c.agm_date_source.filed)})
+                    </a>
+                  ) : (
+                    <span className="text-[11px] text-slate-500">From SEC proxy</span>
+                  )
                 )}
               </div>
-            ))}
+            )}
+            {!c.agm_date && c.agm_date_source?.by !== "analyst" && (
+              <div className="text-[11px] text-slate-400">Filled in from SEC when the proxy is filed</div>
+            )}
           </div>
-          <div className="mt-2 text-[11px] text-slate-400">
-            Found automatically: the campaign or "vote" website each side prints in its own SEC filings. Each check reads
-            these websites (the page and the pages and PDFs it links to) and PR Newswire / GlobeNewswire releases. A copy
-            of an SEC filing is left out as its duplicate. Business Wire cannot be read: it does not allow automated access.
+          <div className="px-6 py-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">SEC last checked</div>
+            <div className="mt-0.5 text-sm font-medium text-slate-700">
+              {detail.collecting ? (
+                <span className="text-amber-700">
+                  {detail.collecting.stage === "reading" && detail.collecting.total
+                    ? `collecting… ${detail.collecting.done} of ${detail.collecting.total} documents`
+                    : `${detail.collecting.stage}…`}
+                </span>
+              ) : waitingSince ? <span className="text-amber-700">checking now…</span> : fmtDateTime(c.last_collected_at)}
+            </div>
           </div>
         </div>
 
-        {c.status === "proposed" && c.detection_reason && (
-          <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            <span className="font-medium">Why the system thinks this is a contest: </span>
-            {c.detection_reason}
+        {(c.status === "proposed" && c.detection_reason) || !!detail.other_activists?.length || (c.last_collect_note && !waitingSince) ? (
+          <div className="border-t border-slate-100 px-6 pb-4">
+            {c.status === "proposed" && c.detection_reason && (
+              <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                <span className="font-medium">Why the system thinks this is a contest: </span>
+                {c.detection_reason}
+              </div>
+            )}
+            {!!detail.other_activists?.length && (
+              <OtherActivists others={detail.other_activists} canEdit={canEdit} onTrack={trackOther} onOpen={onOpenContest} />
+            )}
+            {c.last_collect_note && !waitingSince && (
+              <div className="mt-3 text-xs text-slate-500">Last check: {withoutCost(c.last_collect_note)}</div>
+            )}
           </div>
-        )}
-        {!!detail.other_activists?.length && (
-          <OtherActivists others={detail.other_activists} canEdit={canEdit} onTrack={trackOther} onOpen={onOpenContest} />
-        )}
-        {c.last_collect_note && !waitingSince && (
-          <div className="mt-3 text-xs text-slate-500">Last check: {c.last_collect_note}</div>
-        )}
+        ) : null}
       </div>
 
+      {!!detail.summary?.summary?.briefing?.key_dates?.length && (
+        <ContestTimeline events={detail.summary.summary.briefing.key_dates} docs={detail.documents}
+          onOpenDoc={(id) => {
+            const d = detail.documents.find((x) => x.id === id);
+            if (d) onView(d);
+          }} />
+      )}
+
       {/* Documents */}
-      <div className="rounded-lg border border-slate-200 bg-white">
+      <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-100 px-4 pt-3">
           <div className="flex flex-wrap gap-1">
             <button onClick={() => setTab("summary")}
@@ -1095,7 +1280,7 @@ const ContestPanel = ({
                 className={`-mb-px border-b-2 px-3 pb-2.5 text-sm font-medium ${tab === t.key ? "text-slate-900" : "border-transparent text-slate-500 hover:text-slate-700"}`}
                 style={tab === t.key ? { borderColor: THEME_MAROON } : undefined}>
                 {t.label}
-                <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[11px] ${tab === t.key ? "bg-slate-800 text-white" : "bg-slate-100 text-slate-500"}`}>
+                <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${TAB_COUNT_STYLE[t.key]}`}>
                   {lists[t.key].length}
                 </span>
               </button>
@@ -1110,6 +1295,18 @@ const ContestPanel = ({
                 {s === "all" ? (activists.length > 1 ? "All" : "Both sides") : activists.length > 1 && s !== "Company" ? shortName(s) : s}
               </button>
             ))}
+            {tabInfo && (
+              <span className="ml-1">
+                <InfoTip>
+                  {tabInfo.help}
+                  {tab === "review" && flaggedCount > 0 && (
+                    <span className="mt-1.5 block font-medium text-amber-700">
+                      {flaggedCount === 1 ? "1 document needs" : `${flaggedCount} documents need`} a second look (marked “Check”). They are shown first.
+                    </span>
+                  )}
+                </InfoTip>
+              </span>
+            )}
           </div>
         )}
 
@@ -1123,17 +1320,11 @@ const ContestPanel = ({
               }} />
           </div>
         ) : (<>
-        <div className="px-4 py-2.5 text-xs text-slate-500">
-          {tabInfo?.help}
-          {tab === "review" && flaggedCount > 0 && (
-            <span className="ml-1 font-medium text-amber-700">
-              {flaggedCount} marked “Check” need a closer look (shown first; see Details).
-            </span>
-          )}
-        </div>
+        <div className="h-3" />
 
         {rows.length ? (
-          <div className="overflow-x-auto">
+          // its own scroller (column headings stay at the top), so a long list does not stretch the page
+          <div className="max-h-[max(20rem,calc(100vh-310px))] overflow-auto">
             <table className="w-full table-fixed">
               <colgroup>
                 <col className="w-28" />
@@ -1142,7 +1333,7 @@ const ContestPanel = ({
                 <col />
                 <col className="w-[300px]" />
               </colgroup>
-              <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-500">
+              <thead className="sticky top-0 z-[1] bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-500 shadow-[0_1px_0_#e2e8f0]">
                 <tr>
                   <th className="px-3 py-2 font-medium">Date</th>
                   <th className="px-3 py-2 font-medium">Side</th>
@@ -1185,6 +1376,12 @@ function ContestTracker() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
+  // The contest list can be hidden; remembered in this browser.
+  const [listOpen, setListOpen] = useState(() => localStorage.getItem("contestTracker.listOpen") !== "0");
+  const toggleList = (open: boolean) => {
+    setListOpen(open);
+    localStorage.setItem("contestTracker.listOpen", open ? "1" : "0");
+  };
 
   const loadList = useCallback(async () => {
     try {
@@ -1222,15 +1419,31 @@ function ContestTracker() {
     );
   }, [contests, tab, search]);
 
+  const stats = useMemo(() => {
+    const live = contests.filter((c) => c.status === "monitoring");
+    const soon = live
+      .filter((c) => { const n = daysUntil(c.agm_date); return n !== null && n >= 0 && n <= 30; })
+      .sort((a, b) => (a.agm_date || "").localeCompare(b.agm_date || ""));
+    return {
+      toReview: live.reduce((n, c) => n + (c.proposed_count || 0), 0),
+      withReview: live.filter((c) => (c.proposed_count || 0) > 0).length,
+      check: live.reduce((n, c) => n + (c.review_count || 0), 0),
+      soon,
+    };
+  }, [contests]);
+
   const select = (id: string) => setSearchParams({ contest: id });
 
   return (
     <div className="p-5">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold" style={{ color: THEME_MAROON }}>Contest Tracker</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[26px] font-bold tracking-tight" style={{ color: THEME_MAROON }}>Contest Tracker</h1>
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">BETA</span>
+          </div>
           <p className="text-sm text-slate-500">
-            Proxy contests and their decks, press releases and letters, collected from SEC for review.
+            Proxy contests and every deck, press release and letter from both sides, collected for review.
           </p>
         </div>
         {canEdit && (
@@ -1240,58 +1453,105 @@ function ContestTracker() {
         )}
       </div>
 
-      <div className="grid grid-cols-12 gap-5">
-        {/* List */}
-        <div className="col-span-12 lg:col-span-4 xl:col-span-3">
-          <div className="mb-3 flex flex-wrap gap-1">
+      {/* Stat tiles: all counted from the contest list */}
+      <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <StatTile label="Live contests" value={counts.monitoring || 0} note="checked for new documents" accent="#10b981" />
+        <StatTile label="Documents to review" value={stats.toReview} note={`across ${stats.withReview} contest${stats.withReview === 1 ? "" : "s"}`}
+          accent="#f59e0b" noteClass="text-amber-700 font-medium" />
+        <StatTile label="Meetings in next 30 days" value={stats.soon.length} accent={THEME_MAROON}
+          note={stats.soon.length ? stats.soon.map((c) => `${c.ticker || c.company_name} ${fmtDate(c.agm_date).replace(/, \d{4}$/, "")}`).join(" · ") : "none with a date set"} />
+        <StatTile label="Marked “Check”" value={stats.check} note="need a closer look" accent="#6366f1" />
+        <StatTile label="Closed" value={counts.closed || 0} note={`${counts.proposed || 0} proposed, waiting for approval`} accent="#94a3b8" />
+      </div>
+
+      {/* On large screens both columns scroll on their own inside one viewport-high area, so neither
+          can make the page scroll past the end of the other (no empty space under a short contest). */}
+      <div className="grid grid-cols-12 gap-5 lg:h-[calc(100vh-96px)]">
+        {/* List (can be collapsed to give the contest the full width) */}
+        {listOpen && (
+        <div className="col-span-12 lg:col-span-4 lg:flex lg:h-full lg:min-h-0 lg:flex-col xl:col-span-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Contests</span>
+            <button type="button" onClick={() => toggleList(false)} title="Hide the contest list"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-slate-500 hover:bg-slate-200/70 hover:text-slate-800">
+              <Lucide icon="ChevronsLeft" className="h-4 w-4" /> Hide
+            </button>
+          </div>
+          {/* wraps instead of cutting a tab off when the column is narrow */}
+          <div className="mb-3 flex flex-wrap gap-0.5 rounded-lg bg-slate-200/70 p-1 text-xs font-semibold">
             {STATUS_TABS.map((t) => (
               <button key={t.key} onClick={() => setTab(t.key)}
-                className={`rounded-full px-3 py-1 text-xs font-medium ${tab === t.key ? "text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-                style={tab === t.key ? { background: THEME_MAROON } : undefined}>
-                {t.label} {counts[t.key] ? `(${counts[t.key]})` : ""}
+                className={`flex-auto whitespace-nowrap rounded-md px-2 py-1.5 transition ${tab === t.key ? "bg-white shadow-sm" : "text-slate-600 hover:text-slate-800"}`}
+                style={tab === t.key ? { color: THEME_MAROON } : undefined}>
+                {t.label}{counts[t.key] ? ` ${counts[t.key]}` : ""}
               </button>
             ))}
           </div>
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or activist"
-            className="mb-3 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" />
-          <div className="space-y-2">
+          <div className="relative mb-3">
+            <Lucide icon="Search" className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or activist"
+              className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm shadow-sm" />
+          </div>
+          <div className="space-y-2.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:p-0.5 lg:pr-1.5">
             {loading && <div className="p-4 text-center text-sm text-slate-500">Loading…</div>}
             {!loading && visible.length === 0 && (
-              <div className="rounded-md border border-dashed border-slate-200 p-4 text-center text-sm text-slate-400">
+              <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-400">
                 No {tab === "all" ? "" : tab} contests.
               </div>
             )}
-            {visible.map((c) => (
-              <button key={c.id} onClick={() => select(c.id)}
-                className={`block w-full rounded-lg border px-3 py-2.5 text-left transition ${selectedId === c.id ? "border-[#8b1828] bg-rose-50/40 shadow-sm" : "border-slate-200 bg-white hover:border-slate-300"}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-semibold text-slate-800" title={c.company_name}>
-                    {c.ticker ? `${c.ticker} · ` : ""}<span className="font-normal text-slate-500">{c.company_name}</span>
-                  </span>
-                  <StatusPill status={c.status} />
-                </div>
-                <div className="mt-0.5 truncate text-sm" style={{ color: THEME_MAROON }}
-                  title={activistsOf(c).map((a) => a.name).join("\n")}>
-                  {activistsOf(c).length > 1
-                    ? `${activistsOf(c).map((a) => shortName(a.name)).join(" · ")} (${activistsOf(c).length} activists)`
-                    : c.activist_name}
-                </div>
-                <div className="mt-1.5 flex gap-3 text-xs text-slate-500">
-                  <span><b className="text-slate-700">{c.proposed_count || 0}</b> to review</span>
-                  <span><b className="text-emerald-700">{c.approved_count || 0}</b> approved</span>
-                  <span className="ml-auto">{c.season_year}</span>
-                </div>
-              </button>
-            ))}
+            {visible.map((c) => {
+              const approved = c.approved_count || 0;
+              const review = c.proposed_count || 0;
+              const total = approved + review;
+              const selected = selectedId === c.id;
+              const live = c.status === "monitoring";
+              return (
+                <button key={c.id} onClick={() => select(c.id)}
+                  className={`relative block w-full rounded-xl border bg-white px-3 py-2.5 text-left transition ${selected ? "border-[#8b1828] shadow-md ring-1 ring-[#8b1828]/40" : "border-slate-200 hover:border-slate-300 hover:shadow-sm"} ${live || selected ? "" : "opacity-90"}`}>
+                  {selected && <span className="absolute bottom-3 left-0 top-3 w-1 rounded-r" style={{ background: THEME_MAROON }} />}
+                  <div className="flex items-center gap-2.5">
+                    <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[10px] font-bold ${live ? "text-white" : "bg-slate-200 text-slate-600"}`}
+                      style={live ? { background: selected ? THEME_MAROON : "#1e293b" } : undefined}>
+                      {(c.ticker || c.company_name).slice(0, 5)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-semibold text-slate-800" title={c.company_name}>{c.company_name}</div>
+                      <div className="truncate text-xs" style={{ color: THEME_MAROON }} title={activistsOf(c).map((a) => a.name).join("\n")}>
+                        {activistsOf(c).length > 1
+                          ? <>{activistsOf(c).map((a) => shortName(a.name)).join(" · ")} <span className="text-slate-400">({activistsOf(c).length} activists)</span></>
+                          : c.activist_name}
+                      </div>
+                    </div>
+                    <MeetingChip c={c} />
+                  </div>
+                  <div className="mt-2.5 flex h-1.5 overflow-hidden rounded-full bg-slate-100">
+                    {total > 0 && <div className="bg-emerald-500" style={{ width: `${(approved / total) * 100}%` }} />}
+                    {total > 0 && <div className="bg-amber-400" style={{ width: `${(review / total) * 100}%` }} />}
+                  </div>
+                  <div className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
+                    <span><b className="text-emerald-700">{approved}</b> approved · <b className="text-amber-700">{review}</b> to review</span>
+                    {!!c.review_count && <span className={`${CHIP} ml-1 bg-amber-100 text-amber-800`}>{c.review_count} Check</span>}
+                    <span className="ml-auto">{c.season_year}</span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
+        )}
 
-        {/* Detail */}
-        <div className="col-span-12 lg:col-span-8 xl:col-span-9">
+        {/* Detail: its own scroller on large screens; the maroon header stays at its top */}
+        <div className={`col-span-12 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1 ${listOpen ? "lg:col-span-8 xl:col-span-9" : ""}`}>
+          {!listOpen && (
+            <button type="button" onClick={() => toggleList(true)} title="Show the contest list"
+              className="mb-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 shadow-sm hover:text-slate-900">
+              <Lucide icon="ChevronsRight" className="h-4 w-4" /> Show contests ({visible.length})
+            </button>
+          )}
           {selectedId ? (
             <ContestPanel contestId={selectedId} canEdit={canEdit} onChanged={loadList} onOpenContest={select} />
           ) : (
-            <div className="rounded-lg border border-dashed border-slate-200 p-10 text-center text-slate-400">
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white/60 p-10 text-center text-slate-400">
               Pick a contest on the left{canEdit ? ", or create one" : ""}.
             </div>
           )}

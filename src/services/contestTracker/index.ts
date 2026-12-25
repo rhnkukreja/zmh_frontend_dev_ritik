@@ -44,6 +44,12 @@ export type Contest = {
   ignored_sites?: string[];   // websites an analyst removed; never found again
   season_year: number;
   agm_date?: string | null;
+  // where the meeting date came from: the proxy statement on SEC (filled in automatically), or an
+  // analyst (then never changed from SEC)
+  agm_date_source?: {
+    by: "sec" | "analyst";
+    form?: string; filed?: string; accession?: string; url?: string; side?: string | null;
+  } | null;
   status: ContestStatus;
   origin: "detected" | "manual" | "from_filings";
   start_date: string;

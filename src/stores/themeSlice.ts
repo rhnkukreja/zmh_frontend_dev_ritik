@@ -94,7 +94,8 @@ const initialState: ThemeState = {
     "npx-proposal-voting-stats",
     "executive-compensation",
     "2025-shareholder-meetings",
-    "custom-reports"
+    "custom-reports",
+    "contest-tracker"
   ],
 };
 
